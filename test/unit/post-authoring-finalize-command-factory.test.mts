@@ -79,6 +79,12 @@ test("post-authoring finalize preserves rewrite, evidence, gate, manifest, and h
     assert.ok(index > previous, token);
     previous = index;
   }
+  const ownerContractSurface = [
+    source,
+    readRepoFile("src/lib/finalize-owners/post-authoring-report-counts.ts"),
+    readRepoFile("src/lib/finalize-owners/post-authoring-support-rewrites.ts"),
+    readRepoFile("src/lib/finalize-owners/post-authoring-reports.ts"),
+  ].join("\n");
   for (const contract of [
     "source_reference_rewrites",
     "identity_reference_rewrites",
@@ -93,7 +99,7 @@ test("post-authoring finalize preserves rewrite, evidence, gate, manifest, and h
     "final_rows",
     "patch_evidence",
   ]) {
-    assert.match(source, new RegExp(contract, "u"));
+    assert.match(ownerContractSurface, new RegExp(contract, "u"));
   }
   assert.match(source, /remote_write_mode:\s*"read-only"/u);
   assert.match(source, /This command never commits rows/u);

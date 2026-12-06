@@ -48,8 +48,7 @@ export type FullContextGateItem = {
 
 export const tidasSchemaSearchRoots = ["@tiangong-lca/cli@0.4.6/assets/tidas-schemas"];
 
-export function tidasSchemaPath(repoRoot: string, schemaFile: string): string | null {
-  void repoRoot;
+export function tidasSchemaPath(_repoRoot: string, schemaFile: string): string | null {
   const candidate = path.join(resolveInstalledTiangongLcaCliPackage().schemaDir, schemaFile);
   return fileExists(candidate) ? candidate : null;
 }
@@ -86,8 +85,7 @@ export function collectContextDirFiles(
     .map((name) => ["context_dir_file", path.join(resolvedDir, name)]);
 }
 
-export function firstTidasSchemaDir(repoRoot: string): string | null {
-  void repoRoot;
+export function firstTidasSchemaDir(_repoRoot: string): string | null {
   const schemaDir = resolveInstalledTiangongLcaCliPackage().schemaDir;
   return directoryExists(schemaDir) ? schemaDir : null;
 }

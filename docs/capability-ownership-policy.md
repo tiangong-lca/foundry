@@ -20,8 +20,8 @@ checkPaths:
   - specs/workspace-capability-adapters.md
   - src/commands/**
   - src/lib/**
-lastReviewedAt: 2026-12-06
-lastReviewedCommit: 8d4e5f20959b9c6f6eed410eda2273c263b65c97
+lastReviewedAt: 2026-12-07
+lastReviewedCommit: 862ae3b77ab0e6781626d8dbb68dbb601f4a3bb4
 lastReviewedNote: "Foundry #350: added strictly read-only reports/_fusion_lib/ shared Python audit helpers and reports/run.sh launcher, aligned @tiangong-lca/cli to 0.4.6 with sibling drift warning, hardened storage:check git-ignore enforcement, and added docs/workspace-retention-policy.md; zero DB write authority or private CLI internal imports added to Foundry."
 ---
 

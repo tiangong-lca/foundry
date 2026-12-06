@@ -20,8 +20,7 @@ import {
 } from "./types-and-io.ts";
 
 export function admissionRequestBinding(request: TopologyRequest): string {
-  const { admission_receipt: ignored, ...inputArtifacts } = request.input_artifacts ?? {};
-  void ignored;
+  const { admission_receipt: _ignored, ...inputArtifacts } = request.input_artifacts ?? {};
   return sha256Json({
     schema_version: "foundry-topology-admission-request-binding.v1",
     campaign_id: request.campaign_id,
@@ -39,7 +38,7 @@ export function admissionRequestBinding(request: TopologyRequest): string {
 export function validateAdmission(
   receipt: AdmissionReceipt,
   request: TopologyRequest,
-  refs: Record<string, VerifiedArtifact>,
+  _refs: Record<string, VerifiedArtifact>,
 ): void {
   if (receipt?.schema_version !== ADMISSION_SCHEMA || !receipt?.select_only) {
     throw new Error("Admission receipt is not a fresh SELECT-only receipt.");
@@ -74,7 +73,6 @@ export function validateAdmission(
     if (receipt.guards?.[name] !== 0)
       throw new Error(`Admission receipt guard ${name} is not zero.`);
   }
-  void refs;
 }
 
 export function executionContract(

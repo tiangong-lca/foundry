@@ -54,11 +54,10 @@ interface AuthoringPackageEntry extends JsonRecord {
 }
 
 function snapshotAuthoringPackage(
-  repoRoot: string | undefined,
+  _repoRoot: string | undefined,
   packagePath: string,
   snapshotDir: string,
 ): string {
-  void repoRoot;
   const text = readText(packagePath);
   const sha256 = sha256Text(text);
   const parsed = path.parse(path.basename(packagePath));

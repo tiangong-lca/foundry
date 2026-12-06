@@ -193,9 +193,6 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
         options,
       }),
     );
-    const canonicalUnitGroupReferenceKeys =
-      sourceContactRewriteStage.canonical_support?.canonical_unit_group_reference_keys ?? [];
-    void canonicalUnitGroupReferenceKeys;
     const sourceContactRowsFile = resolveRepoPath(
       sourceContactRewriteStage.files?.output_rows || sourceContactRewriteStage.output_rows_file,
     )!;
@@ -647,21 +644,6 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
       mutationBlockerCount,
       prewriteGateBlockers,
     });
-    const {
-      canonical_support_blockers,
-      location_audit_blockers,
-      full_context_scope_blockers,
-      mutation_manifest_blockers,
-    } = reportProjection.counts;
-    const { final_rows, patch_evidence } = reportProjection.files;
-    void [
-      canonical_support_blockers,
-      location_audit_blockers,
-      full_context_scope_blockers,
-      mutation_manifest_blockers,
-      final_rows,
-      patch_evidence,
-    ];
     const report = {
       schema_version: 1,
       started_at_utc: finalizeStartedAtUtc,

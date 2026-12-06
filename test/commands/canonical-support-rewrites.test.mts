@@ -272,7 +272,6 @@ test("local preparation refreshes an already-canonical FP reference to its prove
   });
   assert.match(report.status, /^completed/u);
   assert.equal(report.counts.canonical_flow_property_reference_rewrites, 1);
-  const rows = readJson(path.join(dir, "out", "flows.canonical-support-rewritten.jsonl"));
   // out file is JSONL — read the rewritten flow and assert the FP ref version was bumped.
   const rewritten = fs
     .readFileSync(path.join(dir, "out", "flows.canonical-support-rewritten.jsonl"), "utf8")
@@ -282,7 +281,6 @@ test("local preparation refreshes an already-canonical FP reference to its prove
   const ref = rewritten.flowDataSet.flowProperties.flowProperty.referenceToFlowPropertyDataSet;
   assert.equal(ref["@refObjectId"], MASS_DISTANCE_FP);
   assert.equal(ref["@version"], "01.00.000");
-  void rows;
 });
 
 test("default (no override) leaves an already-canonical stale-version FP reference untouched", () => {

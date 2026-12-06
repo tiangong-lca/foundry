@@ -461,8 +461,7 @@ export function verifyArtifactRef(
   }
   let rows = singleDocument ? 1 : 0;
   if (!singleDocument) {
-    for (const ignored of rawJsonLines(filePath)) {
-      void ignored;
+    for (const _ignored of rawJsonLines(filePath)) {
       rows += 1;
     }
   }

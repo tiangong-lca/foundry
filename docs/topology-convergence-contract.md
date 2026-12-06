@@ -22,8 +22,8 @@ checkPaths:
   - test/commands/topology-convergence.test.mts
   - test/scenarios/topology-convergence-handoff.test.mts
   - docs/execution-capsule-contract.md
-lastReviewedAt: 2026-11-26
-lastReviewedCommit: 20f4fcbd5aa1d51d1ac55f2195e2d7f0a404b090
+lastReviewedAt: 2026-12-07
+lastReviewedCommit: 862ae3b77ab0e6781626d8dbb68dbb601f4a3bb4
 lastReviewedNote: "Reviewed for Issue #67 final cutover: native TS7 command, fixture, unit and handoff suites preserve occurrence identity, graph/F-P-D order, admission/activation, artifacts, native errors and zero dispatch."
 ---
 

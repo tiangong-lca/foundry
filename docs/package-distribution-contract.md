@@ -39,8 +39,8 @@ related:
   - docs/runtime-context-contract.md
   - docs/task-authorization-contract.md
   - docs/safety-policy.md
-lastReviewedAt: 2026-12-06
-lastReviewedCommit: 106be3bff7cdbd6cd2046803dd09b2956e82ad94
+lastReviewedAt: 2026-12-07
+lastReviewedCommit: 862ae3b77ab0e6781626d8dbb68dbb601f4a3bb4
 lastReviewedNote: "Foundry #350: updated exact public CLI runtime pin to @tiangong-lca/cli@0.4.6 (commit 63b86c90ccc508f083a32b7d605ea0f9f6816be8, tag cli-v0.4.6) across package.json, pnpm-workspace.yaml, pnpm-lock.yaml, specs/release/runtime-inputs.json, and schemas; packaging allowlist, staging, qualification and publishing boundaries remain unchanged."
 ---
 

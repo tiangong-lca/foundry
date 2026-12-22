@@ -89,9 +89,9 @@ checkPaths:
   - src/lib/import-curation/internal/mutation-manifest-workflow.ts
   - src/lib/import-curation/mutation-manifest.ts
   - test/commands/*.test.mts
-lastReviewedAt: 2026-12-15
-lastReviewedCommit: dee9ad43dec39a0f68a0c003770d29b250364d9b
-lastReviewedNote: "Foundry #408. Confirmed existing ownership for Process trace extraction and local sample preparation. No new command or service boundary."
+lastReviewedAt: 2026-12-22
+lastReviewedCommit: 7eeb114824e69708adee34ea7f955b1a962511f8
+lastReviewedNote: "Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; control-plane, runtime, and distribution contracts remain unchanged."
 ---
 
 # Workspace Project Map

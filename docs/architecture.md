@@ -22,9 +22,9 @@ checkPaths:
   - docs/orchestration-module-contract.md
   - docs/foundry-ai-navigation.md
   - docs/foundry-command-surface.md
-lastReviewedAt: 2026-12-15
-lastReviewedCommit: dee9ad43dec39a0f68a0c003770d29b250364d9b
-lastReviewedNote: "Foundry #408. Confirmed sampling remains local and never grants publication permission."
+lastReviewedAt: 2026-12-22
+lastReviewedCommit: 7eeb114824e69708adee34ea7f955b1a962511f8
+lastReviewedNote: "Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; control-plane, runtime, and distribution contracts remain unchanged."
 ---
 
 # Architecture

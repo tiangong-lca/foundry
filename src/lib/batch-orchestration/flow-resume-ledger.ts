@@ -42,6 +42,7 @@ export function createFlowResumeLedgerService(adapter: FlowResumeLedgerAdapter) 
     const rows = new Map<string, JsonRecord>();
     for (const filePath of filePaths) {
       for (const row of adapter.readJsonLines(filePath)) {
+        if (row.status !== undefined && row.status !== "verified") continue;
         const key = ledgerKey(row);
         if (key) rows.set(key, { ...row, source_ledger_file: adapter.repoRelative(filePath) });
       }

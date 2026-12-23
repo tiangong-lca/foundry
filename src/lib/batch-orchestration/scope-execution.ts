@@ -1,3 +1,4 @@
+import { FoundryScopeMutationReadbackRequiredError } from "./foundry-scope-batch-runner.ts";
 import type {
   BatchScopeActionInput as ScopeActionInput,
   BatchScopeExecutionAdapter,
@@ -85,49 +86,80 @@ export function createBatchScopeExecutionService(
 
     io.appendJsonLine(paths.scopeCheckpoints, { ...checkpointBase, state: "started" });
 
-    const block = ({ stage, blocker, report }: ScopeActionInput): JsonRecord => {
+    const failDispatched = (cause: ScopeActionInput): never => {
+      throw new FoundryScopeMutationReadbackRequiredError(`${processId}@${processVersion}`, {
+        cause,
+      });
+    };
+    const abortIfSupportDispatched = (
+      type: "flow" | "process",
+      report: JsonRecord | null | undefined,
+      reportPath: string,
+    ): void => {
+      if (report?.commit_dispatched !== true) return;
+      const blocker = operations.firstBlocker(
+        report,
+        "support_mutation_readback_required",
+        `${type} support commit dispatched without verified readback.`,
+      );
+      failDispatched({ stage: `${type}.support.commit`, blocker, report: reportPath });
+    };
+    const finishIncompleteCommit = (
+      type: "flow" | "process",
+      commit: {
+        status: string;
+        blocker: JsonRecord;
+        report: string;
+        handoff?: unknown;
+        finalizeReport?: unknown;
+      },
+    ): JsonRecord => {
+      const input = {
+        stage: commit.status === "failed" ? `${type}.commit` : `${type}.finalize`,
+        blocker: commit.blocker,
+        report: commit.report,
+      };
+      if (
+        jsonRecord(commit.handoff).commit_dispatched === true ||
+        jsonRecord(commit.finalizeReport).commit_dispatched === true
+      )
+        failDispatched(input);
+      return commit.status === "failed" ||
+        operations.categoryForBlocker(commit.blocker.code) === "remote-write"
+        ? fail(input)
+        : defer(input);
+    };
+    const recordOutcome = (
+      status: "blocked" | "failed",
+      state: string,
+      ledger: string,
+      input: ScopeActionInput,
+    ): JsonRecord => {
       const row: JsonRecord = {
-        ...operations.blockRow({ scope, stage, blocker, report, rerunCommand }),
+        ...operations.blockRow({ scope, ...input, rerunCommand }),
         resume_contract: resumeContract ?? null,
       };
-      io.appendJsonLine(paths.blockedHumanReview, row);
-      const categoryPath =
-        paths[`blocked_${operations.categoryForBlocker(row.code).replace(/-/gu, "_")}`];
-      io.appendJsonLine(io.asText(categoryPath) || paths.blockedOther, row);
+      io.appendJsonLine(ledger, row);
+      io.appendJsonLine(
+        status === "failed"
+          ? paths.blocked_remote_write
+          : io.asText(
+              paths[`blocked_${operations.categoryForBlocker(row.code).replace(/-/gu, "_")}`],
+            ) || paths.blockedOther,
+        row,
+      );
       io.appendJsonLine(paths.scopeCheckpoints, {
         ...checkpointBase,
-        state: "blocked_deferred",
-        stage,
+        state,
+        stage: input.stage,
         code: row.code,
       });
-      return {
-        status: "blocked",
-        checkpoint: { ...checkpointBase, state: "blocked_deferred" },
-        block: row,
-        stages,
-      };
+      return { status, checkpoint: { ...checkpointBase, state }, block: row, stages };
     };
-
-    const fail = ({ stage, blocker, report }: ScopeActionInput): JsonRecord => {
-      const row: JsonRecord = {
-        ...operations.blockRow({ scope, stage, blocker, report, rerunCommand }),
-        resume_contract: resumeContract ?? null,
-      };
-      io.appendJsonLine(paths.failedRetry, row);
-      io.appendJsonLine(paths.blocked_remote_write, row);
-      io.appendJsonLine(paths.scopeCheckpoints, {
-        ...checkpointBase,
-        state: "failed_retryable",
-        stage,
-        code: row.code,
-      });
-      return {
-        status: "failed",
-        checkpoint: { ...checkpointBase, state: "failed_retryable" },
-        block: row,
-        stages,
-      };
-    };
+    const block = (input: ScopeActionInput): JsonRecord =>
+      recordOutcome("blocked", "blocked_deferred", paths.blockedHumanReview, input);
+    const fail = (input: ScopeActionInput): JsonRecord =>
+      recordOutcome("failed", "failed_retryable", paths.failedRetry, input);
 
     const defer = ({ stage, blocker, report }: ScopeActionInput): JsonRecord => {
       const retryable = operations.retryableStageFailure({ stage, blocker, report });
@@ -290,6 +322,7 @@ export function createBatchScopeExecutionService(
           stages,
           supportIdentityCacheFile: paths.supportIdentityCache,
         });
+        abortIfSupportDispatched("flow", flowPre.json, flowPreReportPath);
       }
       const flowPreFiles = jsonRecord(flowPre.json?.files);
       let flowReadyRows = io.resolveRepoPath(flowPreFiles.final_rows) || flowRowsForFinalize!;
@@ -367,24 +400,7 @@ export function createBatchScopeExecutionService(
           stages,
           supportIdentityCacheFile: paths.supportIdentityCache,
         });
-        if (flowCommit.status === "failed") {
-          return fail({
-            stage: "flow.commit",
-            blocker: flowCommit.blocker,
-            report: flowCommit.report,
-          });
-        }
-        if (flowCommit.status !== "completed") {
-          const action =
-            operations.categoryForBlocker(flowCommit.blocker.code) === "remote-write"
-              ? fail
-              : defer;
-          return action({
-            stage: "flow.finalize",
-            blocker: flowCommit.blocker,
-            report: flowCommit.report,
-          });
-        }
+        if (flowCommit.status !== "completed") return finishIncompleteCommit("flow", flowCommit);
         const committedFinalRows = io.resolveRepoPath(
           jsonRecord(flowCommit.finalizeReport.files).final_rows,
         );
@@ -455,6 +471,7 @@ export function createBatchScopeExecutionService(
       stages,
       supportIdentityCacheFile: paths.supportIdentityCache,
     });
+    abortIfSupportDispatched("process", processPreReport, processPreReportPath);
     let processRowsForE2e =
       io.resolveRepoPath(jsonRecord(processPreReport.files).final_rows) || processClassifiedRows;
     let processIdentityReport: string | null = null;
@@ -509,14 +526,16 @@ export function createBatchScopeExecutionService(
       });
       stages.push(...handoff.stages);
       if (handoff.status !== "completed") {
-        return fail({
+        const input = {
           stage: "process.commit",
           blocker: handoff.blockers[0] ?? {
             code: "process_handoff_failed",
             message: "Process commit/verify handoff failed.",
           },
           report: processPreReportPath,
-        });
+        };
+        if (handoff.commit_dispatched === true) failDispatched(input);
+        return fail(input);
       }
       processCloseoutReport = handoff.closeoutReportPath ?? null;
     } else {
@@ -540,23 +559,8 @@ export function createBatchScopeExecutionService(
         stages,
         supportIdentityCacheFile: paths.supportIdentityCache,
       });
-      if (processCommit.status === "failed") {
-        return fail({
-          stage: "process.commit",
-          blocker: processCommit.blocker,
-          report: processCommit.report,
-        });
-      }
       if (processCommit.status !== "completed") {
-        const action =
-          operations.categoryForBlocker(processCommit.blocker.code) === "remote-write"
-            ? fail
-            : defer;
-        return action({
-          stage: "process.finalize",
-          blocker: processCommit.blocker,
-          report: processCommit.report,
-        });
+        return finishIncompleteCommit("process", processCommit);
       }
       processScopeReport = processCommit.report;
       processCloseoutReport = processCommit.handoff.closeoutReportPath ?? null;

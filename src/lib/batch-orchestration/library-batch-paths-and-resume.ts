@@ -1,7 +1,7 @@
-import fs from "node:fs";
 import path from "node:path";
 import type { SchemaPaths } from "../bafu-classification/schema-repair.ts";
 import { resolveInstalledTiangongLcaCliPackage } from "../foundry-runtime-utils.ts";
+import { ensureDurableDirectory } from "./attempt-ledger-io.ts";
 import {
   type JsonRecord,
   type LibraryBatchProfileStrategy,
@@ -192,7 +192,7 @@ export function resolveBatchRunConfig({
     options.stopAfterBlocked == null
       ? null
       : Math.max(1, integerOption(options.stopAfterBlocked, 1) ?? 1);
-  fs.mkdirSync(outDir, { recursive: true });
+  ensureDurableDirectory(outDir);
   const paths = buildBatchPaths({
     runDir,
     outDir,

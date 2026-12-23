@@ -38,19 +38,50 @@ export function createScopeExecutionExceptionRecorder(adapter: ScopeExecutionExc
       "FoundryScopeMutationReadbackRequiredError",
       "BatchItemResumeContractError",
     ].includes(errorName);
+    const extractDetail = (value: unknown): JsonRecord | null => {
+      let current: unknown = value;
+      for (let depth = 0; depth < 4 && current; depth += 1) {
+        if (
+          typeof current === "object" &&
+          current !== null &&
+          "stage" in current &&
+          "blocker" in current
+        ) {
+          return {
+            stage: current.stage,
+            blocker: current.blocker,
+            report: "report" in current ? current.report : null,
+          };
+        }
+        current =
+          typeof current === "object" && current !== null && "cause" in current
+            ? current.cause
+            : null;
+      }
+      return null;
+    };
+    const detail = extractDetail(error);
+    const underlyingStage =
+      detail && typeof detail.stage === "string" ? detail.stage : "scope_execution";
+    const underlyingReport = detail && typeof detail.report === "string" ? detail.report : null;
+    const underlyingBlocker =
+      detail && typeof detail.blocker === "object" && detail.blocker !== null
+        ? (detail.blocker as JsonRecord)
+        : null;
     const row = adapter.blockRow({
       scope,
-      stage: "scope_execution",
+      stage: underlyingStage,
       blocker: {
         code: ambiguous ? "scope_mutation_readback_required" : "scope_execution_exception",
         message: `Uncaught error during scope execution: ${error instanceof Error ? error.message : String(error)}`,
+        ...(underlyingBlocker ? { underlying_blocker: underlyingBlocker } : {}),
         retryable: !ambiguous,
         retryable_reason_code: ambiguous ? null : "scope_execution_exception",
         required_human_action: ambiguous
           ? "Run exact-account readback recovery for this consumed mutation attempt. Do not replay the mutation or use --force to bypass recovery."
           : "Transient runtime error during scope execution. Rerun the exact scope command; if it persists, retry with --parallel 1.",
       },
-      report: null,
+      report: underlyingReport,
       rerunCommand: adapter.commandString([
         adapter.processExecPath,
         adapter.foundryEntryPath,

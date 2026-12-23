@@ -1,19 +1,26 @@
-import {
-  parseBatchItemContract,
-  type BatchAttemptedResumeItem,
-  type BatchEvent,
-  type BatchItemContract,
+import type {
+  BatchAttemptedResumeItem,
+  BatchEvent,
+  BatchItemContract,
 } from "@tiangong-lca/cli/batch";
-
+import {
+  computeStateIntegrity,
+  hashLedgerRows,
+  reduceAttemptState,
+  ScopeAttemptLedgerCorruptError,
+  type LedgerDigestRef,
+  type LedgerJsonRecord,
+  type ReduceAttemptStateOptions,
+} from "./scope-attempt-ledger-reducer.ts";
 import type { ScopeResumeContract } from "./scope-resume-contract.ts";
 
-type JsonRecord = Record<string, unknown>;
+export { ScopeAttemptLedgerCorruptError };
 
 export interface ScopeAttemptLedgerAdapter {
   nowIso: () => string;
-  readJsonLines: (filePath: string) => JsonRecord[];
-  appendJsonLine: (filePath: string, row: JsonRecord) => void;
-  writeJsonLines: (filePath: string, rows: readonly JsonRecord[]) => void;
+  readJsonLines: (filePath: string) => LedgerJsonRecord[];
+  appendJsonLine: (filePath: string, row: LedgerJsonRecord) => void;
+  writeJsonLines: (filePath: string, rows: readonly LedgerJsonRecord[]) => void;
 }
 
 export interface ScopeAttemptLedgerPaths {
@@ -27,101 +34,80 @@ export interface ScopeAttemptEventInput {
   scopeResumeContract?: ScopeResumeContract | null;
 }
 
-interface AttemptState {
-  itemContract: BatchItemContract;
-  attempts: number;
-  scopeResumeContract: ScopeResumeContract | null;
-}
-
-function positiveAttempts(value: unknown): number | null {
-  const attempts = Number(value);
-  return Number.isSafeInteger(attempts) && attempts > 0 ? attempts : null;
-}
-
-function parseState(row: JsonRecord): AttemptState | null {
-  try {
-    const itemContract = parseBatchItemContract(row.item_contract);
-    const attempts = positiveAttempts(row.attempts);
-    if (attempts === null) return null;
-    return {
-      itemContract,
-      attempts,
-      scopeResumeContract: (row.scope_resume_contract as ScopeResumeContract | null) ?? null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function reduceAttemptState(rows: readonly JsonRecord[]): Map<string, AttemptState> {
-  const states = new Map<string, AttemptState>();
-  for (const row of rows) {
-    const type = String(row.type ?? "");
-    const itemId = String(row.item_id ?? "");
-    if (!itemId) {
-      const state = parseState(row);
-      if (state) states.set(state.itemContract.item_id, state);
-      continue;
-    }
-    if (["attempt_succeeded", "recovery_succeeded", "item_resumed"].includes(type)) {
-      states.delete(itemId);
-      continue;
-    }
-    if (type !== "attempt_started") continue;
-    const state = parseState({
-      item_contract: row.item_contract,
-      attempts: row.attempt,
-      scope_resume_contract: row.scope_resume_contract,
-    });
-    if (state) states.set(itemId, state);
-  }
-  return states;
-}
-
 export function createScopeAttemptLedgerService({
   paths,
   adapter,
+  policy = {},
 }: {
   paths: ScopeAttemptLedgerPaths;
   adapter: ScopeAttemptLedgerAdapter;
+  policy?: ReduceAttemptStateOptions;
 }) {
-  function currentStates(): Map<string, AttemptState> {
-    return reduceAttemptState([
-      ...adapter.readJsonLines(paths.state),
-      ...adapter.readJsonLines(paths.events),
-    ]);
-  }
+  const snapshot = () => {
+    const events = adapter.readJsonLines(paths.events);
+    return {
+      states: reduceAttemptState(adapter.readJsonLines(paths.state), events, policy),
+      events,
+    };
+  };
 
-  function loadResumeItems(selectedIds: ReadonlySet<string>): BatchAttemptedResumeItem[] {
-    return [...currentStates().values()]
-      .filter((state) => selectedIds.has(state.itemContract.item_id))
-      .map((state) => ({ ...state.itemContract, state: "attempted", attempts: state.attempts }));
-  }
-
-  function recordEvent(input: ScopeAttemptEventInput): void {
-    adapter.appendJsonLine(paths.events, {
-      schema_version: 1,
-      generated_at_utc: adapter.nowIso(),
-      ...input.event,
-      item_contract: input.itemContract,
-      scope_resume_contract: input.scopeResumeContract ?? null,
-    });
-  }
-
-  function compact(): void {
-    const rows = [...currentStates().values()]
+  function buildStateRows(
+    states: ReturnType<typeof reduceAttemptState>,
+    generatedAt: string,
+    compactedPrefix?: LedgerDigestRef,
+  ): LedgerJsonRecord[] {
+    const stateIntegrity = computeStateIntegrity(states);
+    const meta = {
+      schema_version: 2,
+      generated_at_utc: generatedAt,
+      state_integrity: stateIntegrity,
+      ...(compactedPrefix ? { compacted_prefix: compactedPrefix } : {}),
+    };
+    if (states.size === 0) {
+      return [{ ...meta, state: "compacted_empty" }];
+    }
+    return [...states.values()]
       .sort((left, right) => left.itemContract.item_id.localeCompare(right.itemContract.item_id))
       .map((state) => ({
-        schema_version: 1,
-        generated_at_utc: adapter.nowIso(),
+        ...meta,
         state: "attempted",
         item_contract: state.itemContract,
         attempts: state.attempts,
         scope_resume_contract: state.scopeResumeContract,
+        attempt_started_at_utc: state.startedAtUtc,
       }));
-    adapter.writeJsonLines(paths.state, rows);
-    adapter.writeJsonLines(paths.events, []);
   }
 
-  return Object.freeze({ loadResumeItems, record: recordEvent, compact });
+  return Object.freeze({
+    loadResumeItems(selectedIds: ReadonlySet<string>): BatchAttemptedResumeItem[] {
+      return [...snapshot().states.values()]
+        .filter((state) => selectedIds.has(state.itemContract.item_id))
+        .map((state) => ({ ...state.itemContract, state: "attempted", attempts: state.attempts }));
+    },
+    getAttemptStartedAt(itemId: string): string | null {
+      return snapshot().states.get(itemId)?.startedAtUtc ?? null;
+    },
+    record(input: ScopeAttemptEventInput): void {
+      adapter.appendJsonLine(paths.events, {
+        schema_version: 1,
+        generated_at_utc: adapter.nowIso(),
+        ...input.event,
+        item_contract: input.itemContract,
+        scope_resume_contract: input.scopeResumeContract ?? null,
+      });
+    },
+    compact(): void {
+      const { states, events } = snapshot();
+      const generatedAt = adapter.nowIso();
+      const finalRows = buildStateRows(states, generatedAt);
+      if (events.length === 0) {
+        adapter.writeJsonLines(paths.state, finalRows);
+        return;
+      }
+      const compactedPrefix = { count: events.length, sha256: hashLedgerRows(events) };
+      adapter.writeJsonLines(paths.state, buildStateRows(states, generatedAt, compactedPrefix));
+      adapter.writeJsonLines(paths.events, []);
+      adapter.writeJsonLines(paths.state, finalRows);
+    },
+  });
 }

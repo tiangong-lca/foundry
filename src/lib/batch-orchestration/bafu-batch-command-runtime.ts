@@ -22,6 +22,11 @@ import {
   scopeKey,
 } from "./scope-selection.ts";
 import { loadScopeResumeProjection } from "./scope-resume-projection.ts";
+import {
+  assertSafeLedgerDirectory,
+  createDurableAttemptLedgerAdapter,
+  createSafeSiblingWriters,
+} from "./attempt-ledger-io.ts";
 import { createScopeAttemptLedgerService } from "./scope-attempt-ledger.ts";
 import { createScopeExecutionExceptionRecorder } from "./scope-execution-exception.ts";
 import { createScopeMutationRecoveryService } from "./scope-mutation-recovery.ts";
@@ -137,6 +142,7 @@ export function createLibraryBatchImportRunCommands(
       fileExists,
       readJson,
       readJsonLines,
+      setProtectedPaths,
       writeJson,
       writeJsonLines,
       appendJsonLine,
@@ -322,24 +328,6 @@ export function createLibraryBatchImportRunCommands(
       defaultContext: batchScopeFinalizeCommit.defaultContext,
       helpers,
     });
-    const {
-      verifiedScopes,
-      blockedScopes,
-      invalidatedRows: resumeInvalidatedRows,
-    } = loadScopeResumeProjection({
-      verifiedFiles: okScopeFiles,
-      blockedFiles: blockedScopeFiles,
-      contracts: paths.resumeContractsByScopeKey,
-      adapter: { nowIso, readJsonLines, repoRelative },
-    });
-    writeJsonLines(paths.resumeInvalidated, resumeInvalidatedRows);
-    const verifiedFlows = verifiedLedgerProjection.loadVerifiedSetFromFiles(okFlowFiles, "flow");
-    const verifiedFlowRowsByKey = flowResumeLedger.loadRowsByKey(okFlowFiles);
-    const supportCacheSummary = supportIdentityCache.prime({
-      outDir,
-      cacheFile: paths.supportIdentityCache,
-      sourceLedgerDirs: ledgerSourceDirs,
-    });
     const familySignatureIndex: BafuFamilySignatureIndexLike = strategy.enableFamilySignatures
       ? buildBafuFamilySignatureIndex({
           scopes: allScopes,
@@ -355,43 +343,119 @@ export function createLibraryBatchImportRunCommands(
     const classificationDecisionIndex = buildClassificationDecisionIndex(
       readJsonLines(paths.libraryClassificationDecisions),
     );
-    const selection = selectScopesForRun({
-      allScopes,
-      requestedProcessIds,
-      verifiedScopes,
-      blockedScopes,
-      pendingOnly,
-      force,
-      selectionOrder,
-      limit,
-      familySignaturesByScopeKey: familySignatureIndex.byScopeKey,
-      familyAdapter,
-      classificationDecisionIndex,
-      requireLeafClassification,
-    });
-    const scopes = selection.scopes;
-    const selectedFamilySummary = summarizeBafuFamilyScopes(scopes, familySignatureIndex);
-    writeFamilySignaturesReport({
+    const protectedLedgerPaths = new Set([paths.attemptState, paths.attemptEvents]);
+    setProtectedPaths(protectedLedgerPaths);
+    const { writeJson: safeWriteJson, writeJsonLines: safeWriteJsonLines } =
+      createSafeSiblingWriters({ rootDir: outDir, protectedPaths: protectedLedgerPaths });
+    let verifiedScopes = new Set<string>();
+    let blockedScopes = new Set<string>();
+    let resumeInvalidatedRows: JsonRecord[] = [];
+    let verifiedFlows = new Set<string>();
+    let verifiedFlowRowsByKey = new Map<string, JsonRecord>();
+    let supportCacheSummary: JsonRecord = {};
+    let selection!: ReturnType<typeof selectScopesForRun>;
+    let scopes: JsonRecord[] = [];
+    let selectedFamilySummary!: ReturnType<typeof summarizeBafuFamilyScopes>;
+    let manifest!: ReturnType<typeof buildBatchRunManifest>;
+
+    const prepareSnapshot = (activeAttemptIds: ReadonlySet<string> = new Set()): void => {
+      assertSafeLedgerDirectory(path.dirname(paths.attemptState), outDir);
+      const projected = loadScopeResumeProjection({
+        verifiedFiles: okScopeFiles,
+        blockedFiles: blockedScopeFiles,
+        contracts: paths.resumeContractsByScopeKey,
+        adapter: { nowIso, readJsonLines, repoRelative },
+      });
+      verifiedScopes = projected.verifiedScopes;
+      blockedScopes = projected.blockedScopes;
+      for (const id of activeAttemptIds) {
+        verifiedScopes.delete(id);
+        blockedScopes.delete(id);
+      }
+      resumeInvalidatedRows = projected.invalidatedRows;
+      safeWriteJsonLines(paths.resumeInvalidated, resumeInvalidatedRows);
+      verifiedFlows = verifiedLedgerProjection.loadVerifiedSetFromFiles(okFlowFiles, "flow");
+      verifiedFlowRowsByKey = flowResumeLedger.loadRowsByKey(okFlowFiles);
+      supportCacheSummary = supportIdentityCache.prime({
+        outDir,
+        cacheFile: paths.supportIdentityCache,
+        sourceLedgerDirs: ledgerSourceDirs,
+      });
+      selection = selectScopesForRun({
+        allScopes,
+        requestedProcessIds,
+        verifiedScopes,
+        blockedScopes,
+        pendingOnly,
+        force,
+        selectionOrder,
+        limit,
+        familySignaturesByScopeKey: familySignatureIndex.byScopeKey,
+        familyAdapter,
+        classificationDecisionIndex,
+        requireLeafClassification,
+      });
+      scopes = selection.scopes;
+      selectedFamilySummary = summarizeBafuFamilyScopes(scopes, familySignatureIndex);
+      writeFamilySignaturesReport({
+        paths,
+        nowIso,
+        activeCommandName: strategy.commandName,
+        scopeFile,
+        processBundlesDir,
+        processFilesDir,
+        familySignatureIndex,
+        selectedFamilySummary,
+        repoRelative,
+        writeJson: safeWriteJson,
+      });
+      manifest = buildBatchRunManifest({
+        nowIso,
+        activeCommandName: strategy.commandName,
+        preflightOnly,
+        targetUserId,
+        stateCode,
+        commit,
+        parallel,
+        allScopesCount: allScopes.length,
+        selectedScopesCount: scopes.length,
+        selection,
+        resumeInvalidatedCount: resumeInvalidatedRows.length,
+        verifiedScopesCount: verifiedScopes.size,
+        verifiedFlowsCount: verifiedFlows.size,
+        blockedScopesCount: blockedScopes.size,
+        verifiedSupportIdentitiesCount: verifiedSupportIdentities.size,
+        ledgerSourceDirs,
+        ledgerSourceSummary,
+        sumLedgerSourceRows,
+        classificationDecisionIndex,
+        familySignatureIndex,
+        selectedFamilySummary,
+        paths,
+        pendingOnly,
+        selectionOrder,
+        limit,
+        requestedProcessIds,
+        requireLeafClassification,
+        pauseFile,
+        stopAfterBlocked,
+        supportIdentityCache: supportCacheSummary,
+        repoRelative,
+      });
+      safeWriteJson(path.join(outDir, "import-ledger", "run-manifest.json"), manifest);
+    };
+
+    const sharedReportArgs = () => ({
+      outDir,
       paths,
+      manifest,
       nowIso,
       activeCommandName: strategy.commandName,
-      scopeFile,
-      processBundlesDir,
-      processFilesDir,
+      parallel,
+      targetUserId,
+      supportIdentityCache: supportCacheSummary,
       familySignatureIndex,
       selectedFamilySummary,
-      repoRelative,
-      writeJson,
-    });
-    const manifest = buildBatchRunManifest({
-      nowIso,
-      activeCommandName: strategy.commandName,
-      preflightOnly,
-      targetUserId,
-      stateCode,
-      commit,
-      parallel,
-      allScopesCount: allScopes.length,
       selectedScopesCount: scopes.length,
       selection,
       resumeInvalidatedCount: resumeInvalidatedRows.length,
@@ -399,26 +463,16 @@ export function createLibraryBatchImportRunCommands(
       verifiedFlowsCount: verifiedFlows.size,
       blockedScopesCount: blockedScopes.size,
       verifiedSupportIdentitiesCount: verifiedSupportIdentities.size,
-      ledgerSourceDirs,
       ledgerSourceSummary,
       sumLedgerSourceRows,
       classificationDecisionIndex,
-      familySignatureIndex,
-      selectedFamilySummary,
-      paths,
-      pendingOnly,
-      selectionOrder,
-      limit,
-      requestedProcessIds,
-      requireLeafClassification,
-      pauseFile,
-      stopAfterBlocked,
-      supportIdentityCache: supportCacheSummary,
       repoRelative,
+      writeJson: safeWriteJson,
     });
-    writeJson(path.join(outDir, "import-ledger", "run-manifest.json"), manifest);
+
     if (preflightOnly) {
-      writeJsonLines(
+      prepareSnapshot();
+      safeWriteJsonLines(
         paths.preflightPlan,
         preflightPlanRows({
           scopes,
@@ -429,36 +483,20 @@ export function createLibraryBatchImportRunCommands(
           classificationDecisionIndex,
         }),
       );
-      return writePreflightBatchReport({
-        outDir,
-        paths,
-        manifest,
-        nowIso,
-        activeCommandName: strategy.commandName,
-        parallel,
-        targetUserId,
-        supportIdentityCache: supportCacheSummary,
-        familySignatureIndex,
-        selectedFamilySummary,
-        selectedScopesCount: scopes.length,
-        selection,
-        resumeInvalidatedCount: resumeInvalidatedRows.length,
-        verifiedScopesCount: verifiedScopes.size,
-        verifiedFlowsCount: verifiedFlows.size,
-        blockedScopesCount: blockedScopes.size,
-        verifiedSupportIdentitiesCount: verifiedSupportIdentities.size,
-        ledgerSourceSummary,
-        sumLedgerSourceRows,
-        classificationDecisionIndex,
-        repoRelative,
-        writeJson,
-      });
+      return writePreflightBatchReport(sharedReportArgs());
     }
 
+    assertSafeLedgerDirectory(path.dirname(paths.attemptState), outDir);
     const attemptLedger = createScopeAttemptLedgerService({
       paths: { state: paths.attemptState, events: paths.attemptEvents },
-      adapter: { nowIso, readJsonLines, appendJsonLine, writeJsonLines },
+      adapter: createDurableAttemptLedgerAdapter({
+        nowIso,
+        rootDir: outDir,
+        nonEmptyFiles: new Set([paths.attemptState]),
+      }),
+      policy: { requireScopeResumeContract: true, singleAttemptMutation: true },
     });
+    const baselineCountsByScope = new Map<string, { okScopes: number; okProcesses: number }>();
     const mutationRecovery = createScopeMutationRecoveryService({
       paths,
       adapter: {
@@ -470,8 +508,13 @@ export function createLibraryBatchImportRunCommands(
         resolveRepoPath,
         repoRelative,
         appendJsonLine,
+        getAttemptStartedAt: attemptLedger.getAttemptStartedAt,
+        getBaselineRowCounts: (key) => baselineCountsByScope.get(key) ?? null,
       },
     });
+    const familyFor = (scope: JsonRecord) =>
+      bafuFamilySignatureForScope(familySignatureIndex, scope);
+    let blockedScopeViews: JsonRecord = { historical: 0, active: 0, resolved: 0 };
     const batchResult = await runFoundryScopeBatch({
       runPath: outDir,
       outDirIdentity: repoRelative(outDir),
@@ -487,18 +530,18 @@ export function createLibraryBatchImportRunCommands(
       items: scopes,
       getScopeKey: scopeKey,
       getScopeResumeContract: (scope) => paths.resumeContractsByScopeKey.get(scopeKey(scope))!,
-      getFamilyPolicy: (scope) => {
-        const familySignature = bafuFamilySignatureForScope(familySignatureIndex, scope);
-        return {
-          familyGroupKey: familySignature?.family_group_key ?? null,
-          optimizationRole: familySignature?.optimization_role ?? "unknown",
-        };
-      },
+      getFamilyPolicy: (scope) => ({
+        familyGroupKey: familyFor(scope)?.family_group_key ?? null,
+        optimizationRole: familyFor(scope)?.optimization_role ?? "unknown",
+      }),
       executeScope: async (scope, inputIndex) => {
-        const familySignature = bafuFamilySignatureForScope(familySignatureIndex, scope);
+        baselineCountsByScope.set(scopeKey(scope), {
+          okScopes: readJsonLines(paths.okScopes).length,
+          okProcesses: readJsonLines(paths.okProcesses).length,
+        });
         return scopeExecution.runOneScope({
           scope,
-          familySignature,
+          familySignature: familyFor(scope),
           options: { ...options, targetUserId, stateCode },
           paths,
           schemas,
@@ -509,64 +552,47 @@ export function createLibraryBatchImportRunCommands(
           workerIndex: inputIndex % parallel,
         });
       },
-      recoverScopeMutation: (scope, _error, source) => mutationRecovery.recover(scope, source),
-      recoverScopeFailure: (scope, error) => {
-        const familySignature = bafuFamilySignatureForScope(familySignatureIndex, scope);
-        return recordScopeExecutionException({ scope, familySignature, error, paths });
+      recoverScopeMutation: (scope, error, source) =>
+        mutationRecovery.recover(scope, source, error),
+      recoverScopeFailure: (scope, error) =>
+        recordScopeExecutionException({ scope, familySignature: familyFor(scope), error, paths }),
+      summarizeScope: (scope, result) => ({
+        process_id: scope.process_id || scope.id,
+        status: result.status,
+        ...bafuFamilyPlanFields(familyFor(scope)),
+      }),
+      afterBatch: () => scopeScratchPolicy.enforceSharedContextCacheCap(paths.runDir, options),
+      beforeUnlock: () => {
+        attemptLedger.compact();
+        blockedScopeViews = verifiedLedgerProjection.writeBlockedScopeViews(paths);
       },
-      summarizeScope: (scope, result) => {
-        const familySignature = bafuFamilySignatureForScope(familySignatureIndex, scope);
+      pauseRequested: () => Boolean(pauseFile && fileExists(pauseFile)),
+      prepareLockedBatch: () => {
+        const activeAttempts = attemptLedger.loadResumeItems(new Set(allScopes.map(scopeKey)));
+        prepareSnapshot(new Set(activeAttempts.map((item) => item.item_id)));
+        const selectedKeys = new Set(scopes.map(scopeKey));
         return {
-          process_id: scope.process_id || scope.id,
-          status: result.status,
-          ...bafuFamilyPlanFields(familySignature),
+          items: scopes,
+          resumeItems: activeAttempts.filter((item) => selectedKeys.has(item.item_id)),
         };
       },
-      afterBatch: () => scopeScratchPolicy.enforceSharedContextCacheCap(paths.runDir, options),
-      pauseRequested: () => Boolean(pauseFile && fileExists(pauseFile)),
-      resumeItems: attemptLedger.loadResumeItems(new Set(scopes.map(scopeKey))),
       onEvent: attemptLedger.record,
     });
-    attemptLedger.compact();
-    const results: JsonRecord[] = batchResult.results;
-    const pauseObserved = batchResult.paused;
-    const stoppedAfterBlocked = batchResult.stoppedAfterBlocked;
-    const blockedScopeViews = verifiedLedgerProjection.writeBlockedScopeViews(paths);
+    const { results, paused: pauseObserved, stoppedAfterBlocked } = batchResult;
     const pausedNotStarted = pauseObserved || stoppedAfterBlocked ? batchResult.unclaimedCount : 0;
 
     return writeCommitBatchReport({
-      outDir,
-      paths,
-      manifest,
-      nowIso,
-      activeCommandName: strategy.commandName,
+      ...sharedReportArgs(),
       status: verifiedLedgerProjection.batchRunStatus(results, {
         paused: pauseObserved,
         stoppedAfterBlocked,
       }),
-      parallel,
-      targetUserId,
-      supportIdentityCache: supportCacheSummary,
-      familySignatureIndex,
-      selectedFamilySummary,
-      selectedScopesCount: scopes.length,
-      selection,
-      resumeInvalidatedCount: resumeInvalidatedRows.length,
       results,
       pausedNotStarted,
       pauseObserved,
       stoppedAfterBlocked,
       blockedScopeViews,
-      verifiedScopesCount: verifiedScopes.size,
-      verifiedFlowsCount: verifiedFlows.size,
-      blockedScopesCount: blockedScopes.size,
-      verifiedSupportIdentitiesCount: verifiedSupportIdentities.size,
-      ledgerSourceSummary,
-      sumLedgerSourceRows,
-      classificationDecisionIndex,
       readJsonLines,
-      repoRelative,
-      writeJson,
     });
   }
 

@@ -73,21 +73,35 @@ function doctorAccountIntent(args: ParsedArgs) {
   return { projectRef, userId, ...(sessionReference ? { sessionReference } : {}) };
 }
 
+const PUBLIC_BOOLEAN_FLAGS = new Set([
+  "json",
+  "dryRun",
+  "stage",
+  "audit",
+  "adoptionDryRun",
+  "apply",
+  "runtimeUse",
+]);
+
+function parsePublicArgs(argv: readonly string[]): ParsedArgs {
+  return parseArgs(argv, { booleanFlags: PUBLIC_BOOLEAN_FLAGS });
+}
+
 function publicCommand(argv: string[]): ParsedPublicCommand | null {
   const [group, action, ...rest] = argv.slice(2);
   if (group === "doctor")
-    return { operation: "doctor", args: parseArgs([action, ...rest].filter(Boolean)) };
+    return { operation: "doctor", args: parsePublicArgs([action, ...rest].filter(Boolean)) };
   if (group === "workspace" && action === "init")
-    return { operation: "workspace.init", args: parseArgs(rest) };
+    return { operation: "workspace.init", args: parsePublicArgs(rest) };
   if (group === "workspace" && action === "migrate")
-    return { operation: "workspace.migrate", args: parseArgs(rest) };
+    return { operation: "workspace.migrate", args: parsePublicArgs(rest) };
   if (
     group === "task" &&
     ["start", "status", "resume", "adopt-runtime", "prepare-input"].includes(action)
   )
-    return { operation: `task.${action}` as FoundryPublicOperation, args: parseArgs(rest) };
+    return { operation: `task.${action}` as FoundryPublicOperation, args: parsePublicArgs(rest) };
   if (group === "workspace" || group === "task")
-    return { operation: "unknown", args: parseArgs([action, ...rest].filter(Boolean)) };
+    return { operation: "unknown", args: parsePublicArgs([action, ...rest].filter(Boolean)) };
   return null;
 }
 
@@ -551,7 +565,7 @@ async function runLegacyWorkspaceRuntimeCommand(argv: string[]): Promise<void> {
         "This command has not been admitted to the explicit workspace runtime.",
       );
     }
-    const args = parseArgs(rest);
+    const args = parsePublicArgs(rest);
     const workspace = option(args.workspace, "--workspace");
     const input =
       command === "dataset-curation-cleanup"

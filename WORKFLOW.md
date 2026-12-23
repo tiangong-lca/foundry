@@ -46,8 +46,8 @@ policy:
   require_dry_run_before_remote_write: true
   required_multilang_english_before_write: true
   preserve_source_language_variants: true
-lastReviewedAt: 2026-12-22
-lastReviewedCommit: 7eeb114824e69708adee34ea7f955b1a962511f8
+lastReviewedAt: 2026-12-24
+lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
 lastReviewedNote: "Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; control-plane, runtime, and distribution contracts remain unchanged."
 ---
 

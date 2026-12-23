@@ -66,6 +66,7 @@ export interface BatchScopeActionInput {
   stage: string;
   blocker: BatchScopeJsonRecord;
   report: string | null;
+  commitDispatched?: boolean;
 }
 interface FlowVerificationPlan {
   pendingRows: BatchScopeJsonRecord[];

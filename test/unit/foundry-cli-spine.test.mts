@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseArgs, parseScalar } from "../../src/lib/foundry-args.ts";
+import { runFoundryPublicCommand } from "../../src/runtime-entry.ts";
 import {
   datasetPolicyCommands,
   exitCodeForCommand,
@@ -120,6 +121,78 @@ test("repeated flags retain their first parsed value and append in encounter ord
     _: [],
     mode: [true, false, 3],
   });
+});
+
+test("argument parsing preserves equals signs inside inline values and preserves string IDs when booleanFlags are explicit", async () => {
+  assert.deepEqual(
+    parseArgs([
+      "--workspace=/runs/batch=7",
+      "--spec=/x=y=z.json",
+      "--task-spec=src-1=/runs/a=b/spec.json",
+      "--limit=42",
+    ]),
+    {
+      _: [],
+      workspace: "/runs/batch=7",
+      spec: "/x=y=z.json",
+      taskSpec: "src-1=/runs/a=b/spec.json",
+      limit: 42,
+    },
+  );
+  assert.deepEqual(
+    parseArgs(
+      [
+        "--workspace=/runs/batch=7",
+        "--task=001",
+        "--actor=true",
+        "--request",
+        "false",
+        "--json",
+        "--dry-run=false",
+      ],
+      { booleanFlags: new Set(["json", "dryRun"]) },
+    ),
+    {
+      _: [],
+      workspace: "/runs/batch=7",
+      task: "001",
+      actor: "true",
+      request: "false",
+      json: true,
+      dryRun: false,
+    },
+  );
+
+  // Public runtime entry must not coerce numeric or boolean-looking IDs or truncate '=' in --workspace
+  let output = "";
+  let exitCode = -1;
+  await runFoundryPublicCommand(
+    [
+      process.execPath,
+      "tiangong-foundry",
+      "task",
+      "status",
+      "--workspace=/tmp/foundry-nonexistent-batch=7",
+      "--task=001",
+      "--actor=true",
+      "--json",
+    ],
+    {
+      writeStdout: (text) => {
+        output += text;
+      },
+      setExitCode: (code) => {
+        exitCode = code;
+      },
+    },
+  );
+  const parsed = JSON.parse(output) as {
+    task_id: string | null;
+    blockers: Array<{ code: string }>;
+  };
+  assert.equal(parsed.task_id, "001");
+  assert.notEqual(parsed.blockers[0]?.code, "argument_invalid");
+  assert.notEqual(exitCode, 0);
 });
 
 test("help JSON retains exact command order, categories, and ownership note", () => {

@@ -53,8 +53,14 @@ export interface RunFoundryScopeBatchOptions<
   summarizeScope: (scope: TScope, result: TRawResult) => TResult;
   afterScope?: () => void;
   afterBatch?: () => void;
+  beforeUnlock?: () => void;
   pauseRequested: () => boolean;
   resumeItems?: readonly BatchAttemptedResumeItem[];
+  loadResumeItems?: () => readonly BatchAttemptedResumeItem[];
+  prepareLockedBatch?: () => {
+    items: readonly TScope[];
+    resumeItems?: readonly BatchAttemptedResumeItem[];
+  };
   onEvent?: (input: {
     event: BatchEvent;
     itemContract: BatchItemContract | null;
@@ -77,12 +83,6 @@ export async function runFoundryScopeBatch<
   options: RunFoundryScopeBatchOptions<TScope, TRawResult, TResult>,
 ): Promise<FoundryScopeBatchResult<TResult>> {
   let stoppedAfterBlocked = false;
-  const scopeContracts = new Map(
-    options.items.map((scope) => [
-      options.getScopeKey(scope),
-      options.getScopeResumeContract(scope),
-    ]),
-  );
   const itemContent = (scope: TScope) => ({
     scope_content_sha256: options.getScopeResumeContract(scope).content_sha256,
   });
@@ -98,19 +98,28 @@ export async function runFoundryScopeBatch<
       optimization_role: family.optimizationRole,
     };
   };
-  const itemContracts = new Map(
-    options.items.map((scope) => {
-      const itemId = options.getScopeKey(scope);
-      return [
-        itemId,
-        createBatchItemContract({
-          item_id: itemId,
-          content: itemContent(scope),
-          policy: itemPolicy(scope),
-        }),
-      ];
-    }),
-  );
+  let scopeContracts = new Map<string, ScopeResumeContract>();
+  let itemContracts = new Map<string, BatchItemContract>();
+  const indexItems = (items: readonly TScope[]) => {
+    scopeContracts = new Map(
+      items.map((s) => [options.getScopeKey(s), options.getScopeResumeContract(s)]),
+    );
+    itemContracts = new Map(
+      items.map((s) => {
+        const id = options.getScopeKey(s);
+        return [
+          id,
+          createBatchItemContract({ item_id: id, content: itemContent(s), policy: itemPolicy(s) }),
+        ];
+      }),
+    );
+  };
+  indexItems(options.items);
+  const unresolved = (itemId: string, cause: unknown) => ({
+    status: "unresolved" as const,
+    error: new FoundryScopeMutationReadbackRequiredError(itemId, { cause }),
+  });
+  let results: TResult[] = [];
   const batch = await runLockedCliBatch({
     runPath: options.runPath,
     reason: `${options.profile}-scope-import`,
@@ -139,28 +148,53 @@ export async function runFoundryScopeBatch<
       options.getFamilyPolicy(scope).familyGroupKey ?? `scope:${options.getScopeKey(scope)}`,
     mode: "mutation",
     maxConcurrency: options.maxConcurrency,
+    prepareLockedRun: options.prepareLockedBatch
+      ? () => {
+          const prepared = options.prepareLockedBatch!();
+          indexItems(prepared.items);
+          return {
+            items: prepared.items,
+            content: prepared.items.map((scope) => options.getScopeResumeContract(scope)),
+            resumeItems: prepared.resumeItems,
+          };
+        }
+      : undefined,
     execute: async ({ item: scope, input_index: inputIndex }) => {
       try {
-        return options.summarizeScope(scope, await options.executeScope(scope, inputIndex));
+        const raw = await options.executeScope(scope, inputIndex);
+        if (raw.commit_dispatched === true && raw.status !== "verified") {
+          throw new FoundryScopeMutationReadbackRequiredError(options.getScopeKey(scope));
+        }
+        return options.summarizeScope(scope, raw);
       } finally {
         try {
           options.afterScope?.();
         } catch {
-          // Foundry declares this callback best-effort; scheduling and ledgers remain authoritative.
+          // Best-effort callback; scheduling and ledgers remain authoritative.
         }
       }
     },
     afterRun: options.afterBatch,
+    beforeUnlock: (completedBatch) => {
+      results = completedBatch.results_completion_order.map((entry) =>
+        entry.status === "failed"
+          ? options.summarizeScope(entry.item, options.recoverScopeFailure(entry.item, entry.error))
+          : entry.value,
+      );
+      options.beforeUnlock?.();
+    },
     recoverMutation: async ({ item: scope, item_id: itemId, error, source }) => {
-      const recovered = await options.recoverScopeMutation(scope, error, source);
-      return recovered
-        ? { status: "recovered", value: options.summarizeScope(scope, recovered) }
-        : {
-            status: "unresolved",
-            error: new FoundryScopeMutationReadbackRequiredError(itemId, { cause: error }),
-          };
+      try {
+        const recovered = await options.recoverScopeMutation(scope, error, source);
+        return recovered
+          ? { status: "recovered", value: options.summarizeScope(scope, recovered) }
+          : unresolved(itemId, error);
+      } catch (cause) {
+        return unresolved(itemId, cause);
+      }
     },
     resumeItems: options.resumeItems,
+    loadResumeItems: options.loadResumeItems,
     eventSink: (event) =>
       options.onEvent?.({
         event,
@@ -177,11 +211,6 @@ export async function runFoundryScopeBatch<
       return stoppedAfterBlocked;
     },
   });
-  const results = batch.results_completion_order.map((entry) =>
-    entry.status === "failed"
-      ? options.summarizeScope(entry.item, options.recoverScopeFailure(entry.item, entry.error))
-      : entry.value,
-  );
   return {
     results,
     paused: batch.status === "paused",

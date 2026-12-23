@@ -44,8 +44,8 @@ checkPaths:
   - test/commands/bafu-*.test.mts
   - package.json
   - pnpm-lock.yaml
-lastReviewedAt: 2026-12-15
-lastReviewedCommit: dee9ad43dec39a0f68a0c003770d29b250364d9b
+lastReviewedAt: 2026-12-24
+lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
 lastReviewedNote: "Foundry #408. The Process trace owns the observation while sampling owns target eligibility. Existing command, output and task boundaries are unchanged."
 related:
   - https://github.com/tiangong-lca/data-foundry/issues/70
@@ -67,7 +67,7 @@ The high-level orchestration layer must be easy for an Agent to navigate without
 
 Foundry consumes `@tiangong-lca/cli` CommandSpec, batch/run-lock, strict identity receipt parsing, and runtime identity strictly through the package's public `./command-spec`, `./batch`, `./auth-identity-receipt`, and `./runtime` exports; Foundry must not deep-import `dist/src/**`, expose CLI test internals, invent a compatibility wrapper, or copy the CLI scheduler/parser into semantic modules. LCA/profile semantics, Foundry reports, test-only receipt fixture bytes, and remote-write gates remain Foundry-owned adapters around those public primitives.
 
-`cli-bounded-batch-runner.ts` is the generic executable delegation boundary: it creates the public run contract, acquires `withBatchRunLock`, and calls `runBoundedBatch`. `foundry-scope-batch-runner.ts` projects Foundry scope content/policy/executable authority, family-group exclusive keys, bounded concurrency, pause/stop, events, and readback-only mutation recovery. The callback remains Foundry-owned and returns the same scope status projection after semantic execution or explicit ambiguous/no-replay recording. The five-line command facade contains no implementation; `bafu-batch-command-runtime.ts` is the explicit composition root and contains no alternate worker counter or `Promise.all` claim loop.
+`cli-bounded-batch-runner.ts` is the generic executable delegation boundary: it acquires `withBatchRunLock`, runs locked preparation (`prepareLockedRun`) and `runBoundedBatch`, wraps callback-originated `EEXIST` in `BatchRunCallbackError` so the CLI lock wrapper cannot retry mutation callbacks, and runs `beforeUnlock` compaction before releasing the lock. `foundry-scope-batch-runner.ts` projects Foundry scope content/policy/executable authority, family-group exclusive keys, bounded concurrency, pause/stop, events, readback-only mutation recovery, and locked failure recording. Dispatched commit/verify/closeout failures throw `FoundryScopeMutationReadbackRequiredError` so consumed attempts remain preserved until exact post-attempt readback succeeds. The five-line command facade contains no implementation; `bafu-batch-command-runtime.ts` is the explicit composition root and contains no alternate worker counter or `Promise.all` claim loop.
 
 ## 2. Module budget and cycle ratchet
 
@@ -102,7 +102,7 @@ Navigate directly to the narrowest owner:
 | Per-dataset finalize, support reuse/commit, recovery, and handoff | `src/lib/batch-orchestration/scope-finalize-commit.ts` | injected finalize/identity/handoff services, paths, and profile context |
 | Scope content/policy/executable resume authority and source-byte facts | `src/lib/batch-orchestration/scope-resume-contract.ts`, `scope-source-content.ts` | profile options, input discovery, and report aggregation |
 | Verified/blocked contract matching and blocker re-admission | `src/lib/batch-orchestration/scope-resume-ledger.ts`, `scope-resume-projection.ts` | ledger locations and selected-scope policy |
-| Durable consumed-attempt state and CLI event compaction | `src/lib/batch-orchestration/scope-attempt-ledger.ts` | command-owned files and reader counts |
+| Durable consumed-attempt state, fail-closed v2 reducer, durable disk/symlink I/O, and CLI event compaction | `src/lib/batch-orchestration/scope-attempt-ledger.ts`, `scope-attempt-ledger-reducer.ts`, `attempt-ledger-io.ts` | command-owned files and reader counts |
 | Exact flow payload carry-forward and verified-row writing | `src/lib/batch-orchestration/flow-resume-ledger.ts`, `verified-flow-write.ts` | flow finalize/commit and identity semantics |
 | Process finalize checkpoint and report-byte authority | `src/lib/bafu-orchestration/process-scope-resume.ts` | process workflow options, execution, and report projection |
 | Immutable control blob identity and hardlink/copy/reuse | `src/lib/batch-orchestration/control-artifact-store.ts` | scope reference choice and reader reports |

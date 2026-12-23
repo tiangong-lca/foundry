@@ -6,9 +6,7 @@ import type { BatchPostWriteHandoffResult } from "./post-write-handoff.ts";
 import type { IdentityPatchResult, RunIdentityAndPatchInput } from "./identity-patch-stage.ts";
 import type { BatchScopeMaterializedRows } from "./scope-preparation.ts";
 
-export interface BatchScopeFinalizeJsonRecord {
-  [key: string]: unknown;
-}
+export type BatchScopeFinalizeJsonRecord = Record<string, unknown>;
 
 export interface BatchScopeFinalizeStageResult extends BatchScopeFinalizeJsonRecord {
   stage: string;
@@ -53,7 +51,6 @@ export interface BatchScopeCommitCompleted extends BatchScopeFinalizeJsonRecord 
   finalizeReport: BatchScopeFinalizeJsonRecord;
   handoff: BatchPostWriteHandoffResult;
 }
-
 export interface BatchScopeCommitBlocked extends BatchScopeFinalizeJsonRecord {
   status: "failed" | "blocked";
   blocker: BatchScopeFinalizeJsonRecord;
@@ -61,7 +58,6 @@ export interface BatchScopeCommitBlocked extends BatchScopeFinalizeJsonRecord {
   finalizeReport: BatchScopeFinalizeJsonRecord | null;
   handoff?: BatchPostWriteHandoffResult;
 }
-
 export type BatchScopeCommitResult = BatchScopeCommitCompleted | BatchScopeCommitBlocked;
 
 export interface BatchScopeFinalizeCommitAdapter {
@@ -120,22 +116,18 @@ export interface BatchScopeFinalizeCommitService {
   defaultContext: (runDir: string, type: string) => BatchFinalizeContextPaths;
 }
 
-function isJsonRecord(value: unknown): value is BatchScopeFinalizeJsonRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function jsonRecord(value: unknown): BatchScopeFinalizeJsonRecord {
-  return isJsonRecord(value) ? value : {};
-}
-
-function recordArray(value: unknown): BatchScopeFinalizeJsonRecord[] {
-  return Array.isArray(value) ? value.map(jsonRecord) : [];
-}
+const isJsonRecord = (value: unknown): value is BatchScopeFinalizeJsonRecord =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const jsonRecord = (value: unknown): BatchScopeFinalizeJsonRecord =>
+  isJsonRecord(value) ? value : {};
+const recordArray = (value: unknown): BatchScopeFinalizeJsonRecord[] =>
+  Array.isArray(value) ? value.map(jsonRecord) : [];
 
 export function createBatchScopeFinalizeCommitService(
   adapter: BatchScopeFinalizeCommitAdapter,
 ): BatchScopeFinalizeCommitService {
   let supportCommitQueue: Promise<unknown> = Promise.resolve();
+  const unresolvedSupportIdentities = new Set<string>();
 
   function defaultContext(runDir: string, type: string): BatchFinalizeContextPaths {
     return {
@@ -145,23 +137,32 @@ export function createBatchScopeFinalizeCommitService(
     };
   }
 
-  async function maybeCommitSupportThenRerunFinalize({
-    type,
-    finalizeReport,
-    finalizeReportPath,
-    finalizeArgs,
-    ledgerDir,
-    scopeDir,
-    logDir,
-    stages,
-    supportIdentityCacheFile,
-  }: BatchScopeSupportFinalizeInput): Promise<BatchScopeFinalizeJsonRecord> {
+  const supportBlocked = (
+    report: BatchScopeFinalizeJsonRecord,
+    blockers: BatchScopeFinalizeJsonRecord[],
+    extra: BatchScopeFinalizeJsonRecord = {},
+  ): BatchScopeFinalizeJsonRecord => ({
+    ...report,
+    status: "blocked",
+    blockers: [...blockers, ...recordArray(report.blockers)],
+    ...extra,
+  });
+
+  async function maybeCommitSupportThenRerunFinalize(
+    input: BatchScopeSupportFinalizeInput,
+  ): Promise<BatchScopeFinalizeJsonRecord> {
+    const { type, finalizeReport, finalizeReportPath, finalizeArgs, stages } = input;
     const supportPlan = adapter.resolveRepoPath(
       jsonRecord(finalizeReport.files).source_contact_support_commit_handoff_plan,
     );
     if (!adapter.fileExists(supportPlan)) return finalizeReport;
-    const handoffPlan = adapter.readJson(supportPlan!);
-    const supportIdentityKeys = adapter.supportIdentityKeysFromHandoffPlan(handoffPlan);
+    const supportIdentityKeys = adapter.supportIdentityKeysFromHandoffPlan(
+      adapter.readJson(supportPlan!),
+    );
+    const supportOutDir = adapter.joinPath(
+      input.scopeDir,
+      `${type}-source-contact-support-handoff`,
+    );
     const previousSupportCommit = supportCommitQueue;
     let releaseSupportCommit: () => void = () => {};
     supportCommitQueue = new Promise<void>((resolve) => {
@@ -172,18 +173,15 @@ export function createBatchScopeFinalizeCommitService(
     try {
       if (
         supportIdentityKeys.length > 0 &&
-        supportIdentityKeys.every((identityKey) =>
-          adapter.verifiedSupportIdentities.has(identityKey),
-        )
+        supportIdentityKeys.every((key) => adapter.verifiedSupportIdentities.has(key))
       ) {
-        const reuseDir = adapter.joinPath(scopeDir, `${type}-source-contact-support-handoff`);
-        const reuseReportPath = adapter.joinPath(reuseDir, "reused-support-identities.json");
+        const reuseReportPath = adapter.joinPath(supportOutDir, "reused-support-identities.json");
         adapter.writeJson(reuseReportPath, {
           schema_version: 1,
           generated_at_utc: adapter.nowIso(),
           status: "reused_verified_support_identities",
           handoff_plan: adapter.repoRelative(supportPlan),
-          support_identity_cache: adapter.repoRelative(supportIdentityCacheFile),
+          support_identity_cache: adapter.repoRelative(input.supportIdentityCacheFile),
           support_identities: supportIdentityKeys,
         });
         stages.push({
@@ -196,16 +194,14 @@ export function createBatchScopeFinalizeCommitService(
           stage: `${type}.finalize_after_support_reuse`,
           args: finalizeArgs,
           reportPath: finalizeReportPath,
-          logDir,
+          logDir: input.logDir,
         });
         stages.push(rerun);
         const staleKeys = adapter.staleReusedSupportIdentityKeys(rerun.json!, supportIdentityKeys);
         if (staleKeys.length === 0) return rerun.json!;
-        for (const identityKey of staleKeys) {
-          adapter.verifiedSupportIdentities.delete(identityKey);
-        }
+        for (const key of staleKeys) adapter.verifiedSupportIdentities.delete(key);
         adapter.appendSupportIdentityInvalidationRows({
-          cacheFile: supportIdentityCacheFile,
+          cacheFile: input.supportIdentityCacheFile,
           identityKeys: staleKeys,
           source: `${type}.support.reuse_invalidated`,
           report: finalizeReportPath,
@@ -217,30 +213,43 @@ export function createBatchScopeFinalizeCommitService(
           report: adapter.repoRelative(finalizeReportPath),
         });
       }
-      supportResult = await adapter.executeHandoff({
-        handoffPlanPath: supportPlan!,
-        ledgerDir,
-        outDir: adapter.joinPath(scopeDir, `${type}-source-contact-support-handoff`),
-        logDir,
-        label: `${type}.support`,
-      });
+      if (supportIdentityKeys.some((id) => unresolvedSupportIdentities.has(id))) {
+        const blocker = {
+          code: "support_mutation_readback_required",
+          message: "Support mutation already dispatched without readback.",
+        };
+        return supportBlocked(finalizeReport, [blocker], { support_blocked_unresolved: true });
+      }
+      try {
+        supportResult = await adapter.executeHandoff({
+          handoffPlanPath: supportPlan!,
+          ledgerDir: input.ledgerDir,
+          outDir: supportOutDir,
+          logDir: input.logDir,
+          label: `${type}.support`,
+        });
+      } catch (error) {
+        for (const id of supportIdentityKeys) unresolvedSupportIdentities.add(id);
+        throw error;
+      }
     } finally {
       releaseSupportCommit();
     }
     if (!supportResult) return finalizeReport;
     stages.push(...supportResult.stages);
     if (supportResult.status !== "completed") {
-      return {
-        ...finalizeReport,
-        status: "blocked",
-        blockers: [...supportResult.blockers, ...recordArray(finalizeReport.blockers)],
-      };
+      if (supportResult.commit_dispatched) {
+        for (const id of supportIdentityKeys) unresolvedSupportIdentities.add(id);
+      }
+      return supportBlocked(
+        finalizeReport,
+        supportResult.blockers,
+        supportResult.commit_dispatched ? { commit_dispatched: true } : {},
+      );
     }
-    for (const identityKey of supportIdentityKeys) {
-      adapter.verifiedSupportIdentities.add(identityKey);
-    }
+    for (const id of supportIdentityKeys) adapter.verifiedSupportIdentities.add(id);
     adapter.appendSupportIdentityCacheRows({
-      cacheFile: supportIdentityCacheFile,
+      cacheFile: input.supportIdentityCacheFile,
       identityKeys: supportIdentityKeys,
       source: `${type}.support_handoff`,
       report: supportResult.closeoutReportPath ?? null,
@@ -249,41 +258,39 @@ export function createBatchScopeFinalizeCommitService(
       stage: `${type}.finalize_after_support`,
       args: finalizeArgs,
       reportPath: finalizeReportPath,
-      logDir,
+      logDir: input.logDir,
     });
     stages.push(rerun);
     return rerun.json!;
   }
 
-  async function finalizeAndCommit({
-    type,
-    rowsFile,
-    scopeDir,
-    runDir,
-    materialized,
-    classificationApplyReport,
-    locationApplyReport,
-    identityApplyReports,
-    patchCollectReport,
-    patchApplyReport,
-    targetUserId,
-    stateCode,
-    logDir,
-    ledgerDir,
-    stages,
-    supportIdentityCacheFile,
-  }: BatchScopeFinalizeCommitInput): Promise<BatchScopeCommitResult> {
+  async function finalizeAndCommit(
+    input: BatchScopeFinalizeCommitInput,
+  ): Promise<BatchScopeCommitResult> {
+    const { type, scopeDir, runDir, materialized, logDir, ledgerDir, stages } = input;
     const context = defaultContext(runDir, type);
     const finalizeDir = adapter.joinPath(scopeDir, `finalize-${type}-ready`);
     const finalizeReportPath = adapter.joinPath(
       finalizeDir,
       "dataset-post-authoring-finalize-report.json",
     );
-    let currentRowsFile = rowsFile;
-    const currentIdentityApplyReports = [...identityApplyReports];
-    let currentPatchCollectReport = patchCollectReport;
-    let currentPatchApplyReport = patchApplyReport;
+    let currentRowsFile = input.rowsFile;
+    const currentIdentityApplyReports = [...input.identityApplyReports];
+    let currentPatchCollectReport = input.patchCollectReport;
+    let currentPatchApplyReport = input.patchApplyReport;
     let finalizeReport: BatchScopeFinalizeJsonRecord | null = null;
+    const incomplete = (
+      status: "failed" | "blocked",
+      code: string,
+      msg: string,
+      handoff?: BatchPostWriteHandoffResult,
+    ): BatchScopeCommitBlocked => ({
+      status,
+      blocker: adapter.firstBlocker(finalizeReport, code, msg),
+      report: finalizeReportPath,
+      finalizeReport,
+      ...(handoff ? { handoff } : {}),
+    });
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const finalizeArgs = adapter.buildFinalizeArgs({
@@ -299,19 +306,20 @@ export function createBatchScopeFinalizeCommitService(
         context,
         classificationQueue: materialized.classificationQueue,
         locationQueue: materialized.locationQueue,
-        classificationApplyReport,
-        locationApplyReport,
+        classificationApplyReport: input.classificationApplyReport,
+        locationApplyReport: input.locationApplyReport,
         identityApplyReports: currentIdentityApplyReports,
         patchCollectReport: currentPatchCollectReport,
         patchApplyReport: currentPatchApplyReport,
-        targetUserId,
-        stateCode,
+        targetUserId: input.targetUserId,
+        stateCode: input.stateCode,
       });
+      const stage =
+        attempt === 0
+          ? `${type}.finalize_ready`
+          : `${type}.finalize_ready_after_authoring_${attempt}`;
       const finalize = await adapter.runFinalizeStage({
-        stage:
-          attempt === 0
-            ? `${type}.finalize_ready`
-            : `${type}.finalize_ready_after_authoring_${attempt}`,
+        stage,
         args: finalizeArgs,
         reportPath: finalizeReportPath,
         logDir,
@@ -319,16 +327,11 @@ export function createBatchScopeFinalizeCommitService(
       stages.push(finalize);
       if (finalize.finalize_report_missing) {
         finalizeReport = finalize.json!;
-        return {
-          status: "failed",
-          blocker: adapter.firstBlocker(
-            finalizeReport,
-            "finalize_report_missing",
-            `${type} finalize did not write the expected report.`,
-          ),
-          report: finalizeReportPath,
-          finalizeReport,
-        };
+        return incomplete(
+          "failed",
+          "finalize_report_missing",
+          `${type} finalize did not write the expected report.`,
+        );
       }
       finalizeReport = await maybeCommitSupportThenRerunFinalize({
         type,
@@ -339,13 +342,27 @@ export function createBatchScopeFinalizeCommitService(
         scopeDir,
         logDir,
         stages,
-        supportIdentityCacheFile,
+        supportIdentityCacheFile: input.supportIdentityCacheFile,
       });
-      if (finalizeReport.status === "ready_for_remote_write") break;
-      const gateReport = adapter.resolveRepoPath(
-        jsonRecord(finalizeReport.files).curation_gate_report,
-      );
-      if (!adapter.fileExists(gateReport)) break;
+      if (finalizeReport.commit_dispatched === true) {
+        return incomplete(
+          "failed",
+          "support_mutation_readback_required",
+          `${type} support commit dispatched without verified readback.`,
+          { status: "failed", blockers: [], stages: [], commit_dispatched: true },
+        );
+      }
+      if (
+        finalizeReport.support_blocked_unresolved === true ||
+        finalizeReport.status === "ready_for_remote_write"
+      )
+        break;
+      if (
+        !adapter.fileExists(
+          adapter.resolveRepoPath(jsonRecord(finalizeReport.files).curation_gate_report),
+        )
+      )
+        break;
       const recovery = await adapter.runIdentityAndPatch({
         type,
         inputRowsFile: currentRowsFile,
@@ -365,30 +382,20 @@ export function createBatchScopeFinalizeCommitService(
           finalizeReport,
         };
       }
-      const producedEvidence =
-        recovery.identityApplyReport || recovery.patchCollectReport || recovery.patchApplyReport;
-      if (!producedEvidence) break;
+      const idReport = recovery.identityApplyReport;
+      if (!idReport && !recovery.patchCollectReport && !recovery.patchApplyReport) break;
       currentRowsFile = recovery.rowsFile;
-      if (recovery.identityApplyReport) {
-        currentIdentityApplyReports.push(recovery.identityApplyReport);
-      }
-      if (recovery.patchCollectReport) {
-        currentPatchCollectReport = recovery.patchCollectReport;
-      }
+      if (idReport) currentIdentityApplyReports.push(idReport);
+      if (recovery.patchCollectReport) currentPatchCollectReport = recovery.patchCollectReport;
       if (recovery.patchApplyReport) currentPatchApplyReport = recovery.patchApplyReport;
     }
 
     if (finalizeReport?.status !== "ready_for_remote_write") {
-      return {
-        status: "blocked",
-        blocker: adapter.firstBlocker(
-          finalizeReport,
-          `${type}_finalize_not_ready`,
-          `${type} finalize status is ${finalizeReport?.status || "missing"}.`,
-        ),
-        report: finalizeReportPath,
-        finalizeReport,
-      };
+      return incomplete(
+        "blocked",
+        `${type}_finalize_not_ready`,
+        `${type} finalize status is ${finalizeReport?.status || "missing"}.`,
+      );
     }
     const handoffPlan = adapter.resolveRepoPath(
       jsonRecord(finalizeReport.files).commit_handoff_plan,
@@ -402,23 +409,13 @@ export function createBatchScopeFinalizeCommitService(
     });
     stages.push(...handoff.stages);
     if (handoff.status !== "completed") {
-      return {
-        status: "failed",
-        blocker: handoff.blockers[0] ?? {
-          code: `${type}_handoff_failed`,
-          message: `${type} commit/verify handoff failed.`,
-        },
-        report: finalizeReportPath,
-        finalizeReport,
-        handoff,
+      const blocker = handoff.blockers[0] ?? {
+        code: `${type}_handoff_failed`,
+        message: `${type} commit/verify handoff failed.`,
       };
+      return { status: "failed", blocker, report: finalizeReportPath, finalizeReport, handoff };
     }
-    return {
-      status: "completed",
-      report: finalizeReportPath,
-      finalizeReport,
-      handoff,
-    };
+    return { status: "completed", report: finalizeReportPath, finalizeReport, handoff };
   }
 
   return { maybeCommitSupportThenRerunFinalize, finalizeAndCommit, defaultContext };

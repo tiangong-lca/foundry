@@ -251,6 +251,7 @@ test("batch post-write handoff exhausts missing verify reports without closeout"
   });
 
   assert.equal(result.status, "failed");
+  assert.equal(result.commit_dispatched, true);
   assert.deepEqual(harness.sleeps, [2_000, 4_000]);
   assert.equal(result.blockers[0]?.code, "post_write_verify_command_failed");
   assert.equal(result.blockers[0]?.post_write_verify_attempts, 3);
@@ -277,11 +278,55 @@ test("batch post-write handoff rejects non-idempotent commit failures before ver
   });
 
   assert.equal(result.status, "failed");
+  assert.equal(result.commit_dispatched, true);
   assert.equal(result.blockers[0]?.code, "commit_handoff_command_failed");
   assert.equal(
     harness.events.some((event) => event.includes("post_write_verify")),
     false,
   );
+});
+
+test("batch post-write handoff marks pre-spawn commit artifact drift as commit_dispatched=false", async () => {
+  const harness = createHarness();
+  const result = await createBatchPostWriteHandoffService({
+    ...harness.adapter,
+    assertCommandSpecArtifactsCurrent: () => {
+      throw new Error("final rows hash drift before spawn");
+    },
+  }).execute({
+    handoffPlanPath: harness.handoffPlanPath,
+    ledgerDir: "/repo/ledger",
+    outDir: "/repo/handoff",
+    logDir: "/repo/logs",
+    label: "process",
+  });
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.commit_dispatched, false);
+  assert.equal(result.blockers[0]?.code, "commit_handoff_artifact_binding_failed");
+  assert.deepEqual(harness.events, ["account"]);
+});
+
+test("batch post-write handoff marks definite spawn failure (spawned=false) as commit_dispatched=false", async () => {
+  const harness = createHarness();
+  const result = await createBatchPostWriteHandoffService({
+    ...harness.adapter,
+    runStage: async ({ stage }) => ({
+      stage,
+      exit_code: 1,
+      spawned: false,
+    }),
+  }).execute({
+    handoffPlanPath: harness.handoffPlanPath,
+    ledgerDir: "/repo/ledger",
+    outDir: "/repo/handoff",
+    logDir: "/repo/logs",
+    label: "process",
+  });
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.commit_dispatched, false);
+  assert.equal(result.blockers[0]?.code, "commit_handoff_command_failed");
 });
 
 test("batch post-write handoff rejects textual mixed and incomplete conflict evidence", async () => {

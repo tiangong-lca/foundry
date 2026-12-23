@@ -11,6 +11,7 @@ export interface BatchPostWriteHandoffJsonRecord {
 export interface BatchPostWriteHandoffStageResult extends BatchPostWriteHandoffJsonRecord {
   stage: string;
   exit_code: number;
+  spawned?: boolean;
 }
 
 export type BatchPostWriteAcceptedDiffResult =
@@ -71,6 +72,7 @@ export interface BatchPostWriteHandoffResult extends BatchPostWriteHandoffJsonRe
   status: string;
   blockers: BatchPostWriteHandoffJsonRecord[];
   stages: BatchPostWriteHandoffJsonRecord[];
+  commit_dispatched?: boolean;
   handoffPlan?: BatchPostWriteHandoffJsonRecord;
   closeoutReport?: BatchPostWriteHandoffJsonRecord | null;
   commitReportPath?: string | null;
@@ -88,13 +90,10 @@ export interface BatchPostWriteHandoffService {
   postWriteVerifyRetryReason: (verifyReportPath: string | null) => string | null;
 }
 
-function isJsonRecord(value: unknown): value is BatchPostWriteHandoffJsonRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function jsonRecord(value: unknown): BatchPostWriteHandoffJsonRecord {
-  return isJsonRecord(value) ? value : {};
-}
+const isJsonRecord = (value: unknown): value is BatchPostWriteHandoffJsonRecord =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const jsonRecord = (value: unknown): BatchPostWriteHandoffJsonRecord =>
+  isJsonRecord(value) ? value : {};
 
 const postWriteVerifyRetryableCodes = [
   "lookup_failed",
@@ -369,30 +368,47 @@ export function createBatchPostWriteHandoffService(
       };
     }
 
-    let commitStage: BatchPostWriteHandoffStageResult;
+    let checkedCommitSpec: FoundryCommandSpec;
     try {
-      commitStage = await runCommandSpecStage(`${label}.commit`, commitSpec, logDir);
+      checkedCommitSpec = adapter.assertCommandSpecArtifactsCurrent(commitSpec);
     } catch (error) {
       blockers.push({
         code: "commit_handoff_artifact_binding_failed",
         message: `${label} commit CommandSpec artifact binding failed before spawn: ${String(error instanceof Error ? error.message : error)}`,
         handoff_plan: adapter.repoRelative(handoffPlanPath),
       });
-      return { status: "failed", blockers, stages, handoffPlan };
+      return { status: "failed", blockers, stages, handoffPlan, commit_dispatched: false };
     }
-    const commitReportPath = commitReportForHandoffPlan(handoffPlan, adapter);
+    const commitStage = await adapter.runStage({
+      stage: `${label}.commit`,
+      logDir,
+      command: [checkedCommitSpec.executable, ...checkedCommitSpec.argv],
+    });
+    const commitDispatched = commitStage.spawned !== false;
+    const commitReportPath = commitDispatched
+      ? commitReportForHandoffPlan(handoffPlan, adapter)
+      : null;
     stages.push({ ...commitStage, report: adapter.repoRelative(commitReportPath) });
-    if (commitStage.exit_code !== 0 || !commitReportPath) {
-      const idempotent = commitReportPath ? commitFailuresAllAlreadyExist(handoffPlan) : null;
+    if (!commitDispatched || commitStage.exit_code !== 0 || !commitReportPath) {
+      const idempotent =
+        commitDispatched && commitReportPath ? commitFailuresAllAlreadyExist(handoffPlan) : null;
       if (!idempotent?.accepted) {
         blockers.push({
           code: "commit_handoff_command_failed",
-          message: `${label} commit handoff failed or did not emit the expected commit report.`,
+          message: commitDispatched
+            ? `${label} commit handoff failed or did not emit the expected commit report.`
+            : `${label} commit handoff failed to spawn.`,
           handoff_plan: adapter.repoRelative(handoffPlanPath),
           exit_code: commitStage.exit_code,
           commit_report: adapter.repoRelative(commitReportPath),
         });
-        return { status: "failed", blockers, stages, handoffPlan };
+        return {
+          status: "failed",
+          blockers,
+          stages,
+          handoffPlan,
+          commit_dispatched: commitDispatched,
+        };
       }
       stages.push({
         stage: `${label}.commit.accepted_existing_support`,
@@ -423,7 +439,7 @@ export function createBatchPostWriteHandoffService(
           message: `${label} verify CommandSpec artifact binding failed before spawn: ${String(error instanceof Error ? error.message : error)}`,
           handoff_plan: adapter.repoRelative(handoffPlanPath),
         });
-        return { status: "failed", blockers, stages, handoffPlan };
+        return { status: "failed", blockers, stages, handoffPlan, commit_dispatched: true };
       }
       verifyReportPath = verifyReportForHandoffPlan(handoffPlan, adapter);
       verifyExitCode = verifyStage.exit_code;
@@ -475,7 +491,7 @@ export function createBatchPostWriteHandoffService(
         post_write_verify_attempts: verifyAttempts,
         retry_reason: verifyRetryReason,
       });
-      return { status: "failed", blockers, stages, handoffPlan };
+      return { status: "failed", blockers, stages, handoffPlan, commit_dispatched: true };
     }
 
     const closeoutDir = adapter.joinPath(outDir, "closeout");
@@ -515,13 +531,21 @@ export function createBatchPostWriteHandoffService(
         closeout_report: adapter.repoRelative(closeoutReportPath),
         closeout_blockers: closeoutReport?.blockers ?? [],
       });
-      return { status: "failed", blockers, stages, handoffPlan, closeoutReport };
+      return {
+        status: "failed",
+        blockers,
+        stages,
+        handoffPlan,
+        closeoutReport,
+        commit_dispatched: true,
+      };
     }
 
     return {
       status: "completed",
       blockers,
       stages,
+      commit_dispatched: true,
       handoffPlan,
       closeoutReport,
       commitReportPath,

@@ -54,7 +54,10 @@ export function loadMatchingVerifiedScopes(
   for (const [key, contract] of contracts) {
     const row = latest.get(key);
     if (!row) continue;
-    const reason = scopeResumeMismatchReason(row.resume_contract, contract);
+    const statusInvalid = row.status !== undefined && row.status !== "verified";
+    const reason = statusInvalid
+      ? "verified_scope_status_invalid"
+      : scopeResumeMismatchReason(row.resume_contract, contract);
     if (!reason) {
       verifiedScopes.add(key);
       continue;

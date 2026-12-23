@@ -2,6 +2,12 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+
+import {
+  appendDurableJsonLine,
+  readStrictJsonLines,
+  writeDurableFile,
+} from "./attempt-ledger-io.ts";
 import process from "node:process";
 import type { SchemaPaths } from "../bafu-classification/schema-repair.ts";
 import type { BatchFinalizeStageResult as StageResult } from "../bafu-orchestration/batch-finalize-stage.ts";
@@ -74,6 +80,27 @@ export function resolveLibraryBatchRuntime(deps: unknown): LibraryBatchRuntime {
   return deps as LibraryBatchRuntime;
 }
 
+function walkMatchingFiles(
+  resolveRepoPath: (value: unknown) => string | null,
+  rootDir: unknown,
+  predicate: (filePath: string) => boolean,
+): string[] {
+  const resolved = resolveRepoPath(rootDir);
+  if (!resolved || !fs.existsSync(resolved)) return [];
+  const stack = [resolved];
+  const matches: string[] = [];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const next = path.join(current, entry.name);
+      if (entry.isDirectory()) stack.push(next);
+      else if (entry.isFile() && predicate(next)) matches.push(next);
+    }
+  }
+  return matches.sort();
+}
+
 export function createUniverseCoverageRuntimeAdapter(
   deps: LibraryBatchRuntime,
 ): UniverseCoverageRuntimeAdapter {
@@ -99,22 +126,8 @@ export function createUniverseCoverageRuntimeAdapter(
     asText: deps.asText,
     datasetIdentity: deps.datasetIdentity,
     path: pathAdapter,
-    walkFiles: (rootDir: unknown, predicate: (filePath: string) => boolean): string[] => {
-      const resolved = deps.resolveRepoPath(rootDir);
-      if (!resolved || !fs.existsSync(resolved)) return [];
-      const stack = [resolved];
-      const files: string[] = [];
-      while (stack.length > 0) {
-        const current = stack.pop();
-        if (!current) continue;
-        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-          const next = path.join(current, entry.name);
-          if (entry.isDirectory()) stack.push(next);
-          else if (entry.isFile() && predicate(next)) files.push(next);
-        }
-      }
-      return files.sort();
-    },
+    walkFiles: (rootDir: unknown, predicate: (filePath: string) => boolean): string[] =>
+      walkMatchingFiles(deps.resolveRepoPath, rootDir, predicate),
   });
 }
 
@@ -146,24 +159,18 @@ export function parseJsonStdout(stdout: unknown): JsonRecord | null {
   } catch {
     const start = text.indexOf("{");
     const end = text.lastIndexOf("}");
-    if (start >= 0 && end > start) {
-      try {
-        return JSON.parse(text.slice(start, end + 1));
-      } catch {
-        return null;
-      }
+    if (start < 0 || end <= start) return null;
+    try {
+      return JSON.parse(text.slice(start, end + 1));
+    } catch {
+      return null;
     }
-    return null;
   }
 }
 
 function appendOption(args: string[], name: string, value: unknown): void {
   if (value == null || value === "") return;
-  if (value === true) {
-    args.push(name);
-    return;
-  }
-  args.push(name, String(value));
+  args.push(...(value === true ? [name] : [name, String(value)]));
 }
 
 export function buildFoundryCommand(
@@ -198,20 +205,22 @@ export function createLibraryBatchRuntimeHelpers({
   const directoryExists = (filePath: string | null | undefined): boolean =>
     getRuntime().directoryExists(filePath);
   const readJson = (filePath: string): JsonRecord => getRuntime().readJson(filePath) as JsonRecord;
-  const readJsonLines = (filePath: string | null | undefined): JsonRecord[] => {
-    if (!fileExists(filePath)) return [];
-    return getRuntime().readJsonLines(filePath!) as JsonRecord[];
-  };
-  const writeJson = (filePath: string, value: unknown): void => {
-    getRuntime().writeJson(filePath, value);
-  };
-  const writeJsonLines = (filePath: string, rows: readonly unknown[]): void => {
-    getRuntime().writeJsonLines(filePath, rows);
-  };
-  const appendJsonLine = (filePath: string, row: unknown): void => {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.appendFileSync(filePath, `${JSON.stringify(row)}\n`);
-  };
+  let protectedPaths: ReadonlySet<string> | undefined;
+  const setProtectedPaths = (paths: Iterable<string>): void =>
+    void (protectedPaths = new Set(paths));
+  const guard = () => (protectedPaths ? { protectedPaths } : undefined);
+  const readJsonLines = (filePath: string | null | undefined): JsonRecord[] =>
+    filePath ? readStrictJsonLines(filePath).rows : [];
+  const writeJson = (filePath: string, value: unknown): void =>
+    void writeDurableFile(filePath, `${JSON.stringify(value, null, 2)}\n`, guard());
+  const writeJsonLines = (filePath: string, rows: readonly unknown[]): void =>
+    void writeDurableFile(
+      filePath,
+      rows.length ? `${rows.map((r) => JSON.stringify(r)).join("\n")}\n` : "",
+      guard(),
+    );
+  const appendJsonLine = (filePath: string, row: unknown): void =>
+    void appendDurableJsonLine(filePath, row, guard());
   const sha256File = (filePath: string): string =>
     crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
   const asText = (value: unknown): string => getRuntime().asText(value);
@@ -222,32 +231,18 @@ export function createLibraryBatchRuntimeHelpers({
   const shellQuote = (value: string): string => getRuntime().shellQuote(value);
   const commandString = (argv: string[]): string => argv.map(shellQuote).join(" ");
 
-  function findFiles(rootDir: unknown, predicate: (filePath: string) => boolean): string[] {
-    const resolved = resolveRepoPath(rootDir);
-    if (!resolved || !fs.existsSync(resolved)) return [];
-    const stack = [resolved];
-    const matches: string[] = [];
-    while (stack.length > 0) {
-      const current = stack.pop();
-      if (!current) continue;
-      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-        const next = path.join(current, entry.name);
-        if (entry.isDirectory()) stack.push(next);
-        else if (entry.isFile() && predicate(next)) matches.push(next);
-      }
-    }
-    return matches.sort();
-  }
+  const findFiles = (rootDir: unknown, predicate: (filePath: string) => boolean): string[] =>
+    walkMatchingFiles(resolveRepoPath, rootDir, predicate);
 
-  function findOneFile(rootDir: unknown, pattern: RegExp): string | null {
+  const findOneFile = (rootDir: unknown, pattern: RegExp): string | null => {
     const resolved = resolveRepoPath(rootDir);
     if (!directoryExists(resolved)) return null;
-    const matches = fs
+    const first = fs
       .readdirSync(resolved!)
       .filter((name) => pattern.test(name))
-      .sort();
-    return matches.length ? path.join(resolved!, matches[0]) : null;
-  }
+      .sort()[0];
+    return first ? path.join(resolved!, first) : null;
+  };
 
   function requestedProcessIdValues(options: JsonRecord): string[] {
     const values = [...normalizedList(options.processId || options.processIds)];
@@ -270,10 +265,7 @@ export function createLibraryBatchRuntimeHelpers({
   function datasetIdentity(row: JsonRecord, type: string): DatasetIdentity {
     const injected = getRuntime().datasetIdentity(row, type);
     if (injected?.id || injected?.version) {
-      return {
-        id: injected.id ?? null,
-        version: injected.version || "00.00.001",
-      };
+      return { id: injected.id ?? null, version: injected.version || "00.00.001" };
     }
     const root = jsonRecord(row[`${type}DataSet`] ?? row);
     const typeInformation = jsonRecord(root[`${type}Information`]);
@@ -324,15 +316,13 @@ export function createLibraryBatchRuntimeHelpers({
     ];
   }
 
-  function foundryCommand(command: string, options: JsonRecord = {}): string[] {
-    return buildFoundryCommand(foundryEntryPath, command, options);
-  }
+  const foundryCommand = (command: string, options: JsonRecord = {}): string[] =>
+    buildFoundryCommand(foundryEntryPath, command, options);
 
   function stageTimeoutMs(stage: unknown): number {
     const override = integerOption(process.env.BAFU_BATCH_STAGE_TIMEOUT_MS, null);
     if (override && override > 0) return override;
     const name = String(stage ?? "");
-    if (name.includes("post_write_verify") || name.includes("verify")) return 180_000;
     if (name.includes("finalize")) return 900_000;
     if (name.includes("commit")) return 300_000;
     return 180_000;
@@ -370,10 +360,11 @@ export function createLibraryBatchRuntimeHelpers({
       stream.bytes += slice.byteLength;
       if (buf.byteLength > remaining) stream.truncated = true;
     };
-    return new Promise<StageResult>((resolve) => {
+    return new Promise<StageResult>((resolve, reject) => {
       const timeoutMs = stageTimeoutMs(stage);
       let timedOut = false;
       let settled = false;
+      let spawned = false;
       let killTimer: ReturnType<typeof setTimeout> | null = null;
       let timeout: ReturnType<typeof setTimeout> | null = null;
       const out = { chunks: [] as Buffer[], bytes: 0, truncated: false };
@@ -389,8 +380,15 @@ export function createLibraryBatchRuntimeHelpers({
           ? `${stdoutText}\n[stdout truncated at ${limitBytes} bytes]\n`
           : stdoutText;
         const stderr = `${Buffer.concat(err.chunks).toString("utf8")}${err.truncated ? `\n[stderr truncated at ${limitBytes} bytes]\n` : ""}${extraStderr}`;
-        fs.writeFileSync(stdoutLog, stdout);
-        fs.writeFileSync(stderrLog, stderr);
+        try {
+          writeDurableFile(stdoutLog, stdout, guard());
+          writeDurableFile(stderrLog, stderr, guard());
+        } catch (error) {
+          reject(
+            Object.assign(error instanceof Error ? error : new Error(String(error)), { spawned }),
+          );
+          return;
+        }
         resolve({
           stage,
           command: commandString(command),
@@ -398,6 +396,7 @@ export function createLibraryBatchRuntimeHelpers({
           signal: signal ?? null,
           timed_out: timedOut,
           timeout_ms: timeoutMs,
+          spawned,
           started_at_utc: startedAt,
           finished_at_utc: nowIso(),
           stdout_log: repoRelative(stdoutLog),
@@ -420,6 +419,9 @@ export function createLibraryBatchRuntimeHelpers({
         finish(1, null);
         return;
       }
+      child.on("spawn", () => {
+        spawned = true;
+      });
       timeout = setTimeout(() => {
         timedOut = true;
         extraStderr += `Stage timed out after ${timeoutMs} ms.\n`;
@@ -440,19 +442,18 @@ export function createLibraryBatchRuntimeHelpers({
     });
   }
 
-  async function runArgvStage({
-    stage,
-    argv,
-    logDir,
-    reportPath,
-  }: {
+  async function runArgvStage(input: {
     stage: string;
     argv: string[];
     logDir: string;
     reportPath?: unknown;
   }): Promise<StageResult> {
-    const result = await runStage({ stage, logDir, command: argv });
-    const resolvedReport = resolveRepoPath(reportPath);
+    const result = await runStage({
+      stage: input.stage,
+      logDir: input.logDir,
+      command: input.argv,
+    });
+    const resolvedReport = resolveRepoPath(input.reportPath);
     if (fileExists(resolvedReport)) {
       result.json = readJson(resolvedReport!);
       result.report = repoRelative(resolvedReport);
@@ -461,24 +462,25 @@ export function createLibraryBatchRuntimeHelpers({
   }
 
   function defaultSchemaFiles(options: JsonRecord): SchemaPaths {
-    const schemaRoot = resolveRepoPath(
+    const root = resolveRepoPath(
       options.tidasSchemaDir || resolveInstalledTiangongLcaCliPackage().schemaDir,
-    );
+    )!;
+    const cat = (name: string) => path.join(root, `tidas_${name}_category.json`);
     return {
-      processCategory: path.join(schemaRoot!, "tidas_processes_category.json"),
-      flowProductCategory: path.join(schemaRoot!, "tidas_flows_product_category.json"),
-      flowElementaryCategory: path.join(schemaRoot!, "tidas_flows_elementary_category.json"),
-      location: path.join(schemaRoot!, "tidas_locations_category.json"),
+      processCategory: cat("processes"),
+      flowProductCategory: cat("flows_product"),
+      flowElementaryCategory: cat("flows_elementary"),
+      location: cat("locations"),
       allClassification: [
-        "tidas_contacts_category.json",
-        "tidas_flowproperties_category.json",
-        "tidas_flows_elementary_category.json",
-        "tidas_flows_product_category.json",
-        "tidas_lciamethods_category.json",
-        "tidas_processes_category.json",
-        "tidas_sources_category.json",
-        "tidas_unitgroups_category.json",
-      ].map((name) => path.join(schemaRoot!, name)),
+        "contacts",
+        "flowproperties",
+        "flows_elementary",
+        "flows_product",
+        "lciamethods",
+        "processes",
+        "sources",
+        "unitgroups",
+      ].map(cat),
     };
   }
 
@@ -490,6 +492,7 @@ export function createLibraryBatchRuntimeHelpers({
     directoryExists,
     readJson,
     readJsonLines,
+    setProtectedPaths,
     writeJson,
     writeJsonLines,
     appendJsonLine,

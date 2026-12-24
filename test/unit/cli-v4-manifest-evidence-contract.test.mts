@@ -1934,28 +1934,30 @@ test("CLI 0.4.6 runtime overrides, launcher guards, handoff bindings, manifest e
     "unsupported_launcher_syntax",
   );
 
-  // P1-3: non-executable file earlier on PATH cannot shadow a later executable CLI
-  const nonExecDir = path.join(root, "non-exec-path");
-  fs.mkdirSync(nonExecDir, { recursive: true });
-  const fakeNonExec = path.join(nonExecDir, "tiangong-lca");
-  fs.writeFileSync(
-    path.join(nonExecDir, "package.json"),
-    JSON.stringify({
-      name: "@tiangong-lca/cli",
-      version: "0.1.28",
-      bin: { "tiangong-lca": "./tiangong-lca" },
-    }),
-  );
-  fs.writeFileSync(fakeNonExec, "#!/bin/sh\nexit 0\n");
-  fs.chmodSync(fakeNonExec, 0o644);
-  const pathShadowed = resolveTiangongLcaCliRuntimeCommand(
-    {
-      TIANGONG_LCA_CLI_BIN: "tiangong-lca",
-      PATH: `${nonExecDir}${path.delimiter}${path.join(repoRoot, "node_modules", ".bin")}`,
-    },
-    root,
-  );
-  assert.equal(pathShadowed.package_version, installed.packageVersion);
+  // P1-3: non-executable file earlier on POSIX PATH cannot shadow a later executable CLI
+  if (process.platform !== "win32") {
+    const nonExecDir = path.join(root, "non-exec-path");
+    fs.mkdirSync(nonExecDir, { recursive: true });
+    const fakeNonExec = path.join(nonExecDir, "tiangong-lca");
+    fs.writeFileSync(
+      path.join(nonExecDir, "package.json"),
+      JSON.stringify({
+        name: "@tiangong-lca/cli",
+        version: "0.1.28",
+        bin: { "tiangong-lca": "./tiangong-lca" },
+      }),
+    );
+    fs.writeFileSync(fakeNonExec, "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(fakeNonExec, 0o644);
+    const pathShadowed = resolveTiangongLcaCliRuntimeCommand(
+      {
+        TIANGONG_LCA_CLI_BIN: "tiangong-lca",
+        PATH: `${nonExecDir}${path.delimiter}${path.join(repoRoot, "node_modules", ".bin")}`,
+      },
+      root,
+    );
+    assert.equal(pathShadowed.package_version, installed.packageVersion);
+  }
 
   // P2-3: support scope rejects non-support requested_type such as process
   const supportBadReqRes = buildEvidenceScopeBlockers({

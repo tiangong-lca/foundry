@@ -899,8 +899,9 @@ process.exit(1);
   const commitOutDir = path.join(runRoot, "commit-out");
   const verifyOutDir = path.join(runRoot, "verify-out");
   const scopeCommitSpec = createFoundryCommandSpec({
-    executable: retainedBin,
+    executable: process.execPath,
     argv: [
+      retainedBin,
       "dataset",
       "save-draft",
       "--type",
@@ -916,8 +917,9 @@ process.exit(1);
     binding,
   });
   const scopeVerifySpec = createFoundryCommandSpec({
-    executable: retainedBin,
+    executable: process.execPath,
     argv: [
+      retainedBin,
       "dataset",
       "verify-remote",
       "--input",

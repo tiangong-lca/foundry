@@ -1,6 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isTypedV4CliRuntime } from "../cli-compatibility-capabilities.ts";
 import { taskAuthorizationAllows } from "../task-authorization.ts";
+import {
+  areRemoteVerifyArtifactsFresh,
+  isFreshFileInsideDir,
+  isSingleFileFresh,
+  snapshotDirectoryJsonFiles,
+  type SingleFileSnap,
+} from "./handoff-report-freshness.ts";
+import {
+  expectedDryRunReportPath,
+  resolveDryRunStageTarget,
+} from "./post-authoring-report-counts.ts";
+
+export { expectedDryRunReportPath, resolveDryRunStageTarget };
 import {
   compactStageReportWithTiming,
   postCleanupArtifactDirectories,
@@ -299,14 +313,19 @@ export function buildDryRunCliArgs({
   dryRunOutDir,
   options,
   taskAuthorization,
+  referenceFiles = [],
 }: {
-  deps: Pick<FinalizeDependencies, "appendOption" | "booleanOption">;
+  deps: Pick<
+    FinalizeDependencies,
+    "appendOption" | "booleanOption" | "resolveTiangongLcaCliCommand"
+  >;
   datasetType: string;
   supportTypes: string[];
   cleanedRowsFile: string;
   dryRunOutDir: string;
   options: FinalizeOptions;
   taskAuthorization: unknown;
+  referenceFiles?: string[];
 }): string[] {
   const args = (() => {
     if (datasetType === "support" || supportTypes.includes(datasetType)) {
@@ -355,7 +374,7 @@ export function buildDryRunCliArgs({
         "--json",
       ];
     }
-    return [
+    const processArgs = [
       "process",
       "save-draft",
       "--input",
@@ -365,9 +384,22 @@ export function buildDryRunCliArgs({
       "--dry-run",
       "--json",
     ];
+    if (isTypedV4CliRuntime(deps.resolveTiangongLcaCliCommand?.()?.package_version)) {
+      for (const referenceFile of referenceFiles) {
+        processArgs.push("--reference-rows-file", referenceFile);
+      }
+    }
+    return processArgs;
   })();
   if (datasetType === "flow") {
-    deps.appendOption(args, "--target-user-id", options.remoteTargetUserId || options.targetUserId);
+    const remoteTarget = String(options.remoteTargetUserId ?? "").trim();
+    const target = String(options.targetUserId ?? "").trim();
+    if (remoteTarget && target && remoteTarget !== target) {
+      throw new Error(
+        `Conflicting --remote-target-user-id (${remoteTarget}) and --target-user-id (${target}).`,
+      );
+    }
+    deps.appendOption(args, "--target-user-id", target || remoteTarget);
   }
   return args;
 }
@@ -592,35 +624,6 @@ export function buildFinalizeStageReports({
   ];
 }
 
-/** Resolves dry-run output directory and stage name for the target dataset type. */
-export function resolveDryRunStageTarget(
-  datasetType: string,
-  outDir: string,
-  supportTypes: string[],
-) {
-  const isSupport = datasetType === "support" || supportTypes.includes(datasetType);
-  return {
-    dryRunOutDir: path.join(
-      outDir,
-      "dry-run",
-      isSupport
-        ? `${datasetType}-save-draft`
-        : datasetType === "flow"
-          ? "flow-publish-version"
-          : datasetType === "lifecyclemodel"
-            ? "lifecyclemodel-save-draft"
-            : "process-save-draft",
-    ),
-    dryRunStageName: isSupport
-      ? `${datasetType}_save_draft_dry_run`
-      : datasetType === "flow"
-        ? "flow_publish_version_dry_run"
-        : datasetType === "lifecyclemodel"
-          ? "lifecyclemodel_save_draft_dry_run"
-          : "process_save_draft_dry_run",
-  };
-}
-
 /** Binds the dry-run publish/save report path when prewrite gates succeeded. */
 export function attachDryRunReportFile({
   stage,
@@ -629,6 +632,8 @@ export function attachDryRunReportFile({
   dryRunOutDir,
   prewriteGateReady,
   reportFileFromCliStage,
+  preRunSnap = null,
+  preRunSnapMap = null,
 }: {
   stage: FinalizeStage;
   datasetType: string;
@@ -636,21 +641,33 @@ export function attachDryRunReportFile({
   dryRunOutDir: string;
   prewriteGateReady: boolean;
   reportFileFromCliStage: FinalizeDependencies["reportFileFromCliStage"];
+  preRunSnap?: SingleFileSnap | null;
+  preRunSnapMap?: ReadonlyMap<string, SingleFileSnap> | null;
 }): FinalizeStage {
-  if (prewriteGateReady) {
-    const isSupport = datasetType === "support" || supportTypes.includes(datasetType);
-    stage.report_file = reportFileFromCliStage(
-      stage,
-      datasetType === "flow" ? ["files.report"] : ["files.summary_json"],
-      isSupport
-        ? path.join(dryRunOutDir, "outputs", "dataset-save-draft", "summary.json")
-        : datasetType === "flow"
-          ? path.join(dryRunOutDir, "flows_tidas_sdk_plus_classification_mcp_sync_report.json")
-          : datasetType === "lifecyclemodel"
-            ? path.join(dryRunOutDir, "outputs", "save-draft-bundle", "summary.json")
-            : path.join(dryRunOutDir, "outputs", "save-draft-rpc", "summary.json"),
-    );
+  if (!prewriteGateReady || stage.spawned === false) {
+    stage.report_file = null;
+    return stage;
   }
+  const candidate = reportFileFromCliStage(
+    stage,
+    datasetType === "flow" ? ["files.report"] : ["files.summary_json"],
+    expectedDryRunReportPath(datasetType, supportTypes, dryRunOutDir),
+  );
+  if (!candidate) {
+    stage.report_file = null;
+    return stage;
+  }
+  const snapMap =
+    preRunSnapMap ??
+    (preRunSnap ? new Map([[path.resolve(preRunSnap.filePath), preRunSnap]]) : new Map());
+  const freshInDir = isFreshFileInsideDir(candidate, dryRunOutDir, snapMap);
+  stage.report_file =
+    freshInDir &&
+    (!preRunSnap ||
+      path.resolve(candidate) !== path.resolve(preRunSnap.filePath) ||
+      isSingleFileFresh(candidate, preRunSnap))
+      ? candidate
+      : null;
   return stage;
 }
 
@@ -664,7 +681,11 @@ export function runRemoteVerifyFinalizeStageBody({
 }: {
   deps: Pick<
     FinalizeDependencies,
-    "runTiangongJsonStage" | "skippedPrewriteStage" | "reportFileFromCliStage" | "repoRelativeMaybe"
+    | "runTiangongJsonStage"
+    | "skippedPrewriteStage"
+    | "reportFileFromCliStage"
+    | "repoRelativeMaybe"
+    | "resolveRepoPath"
   >;
   remoteOutDir: string;
   remoteArgs: string[];
@@ -672,6 +693,9 @@ export function runRemoteVerifyFinalizeStageBody({
   prewriteGateBlockers: JsonRecord[];
 }): { stage: FinalizeStage; reportFile: string | null } {
   let reportFile: string | null = null;
+  const fallbackReport = path.join(remoteOutDir, "outputs", "remote-verification-report.json");
+  const fallbackChecks = path.join(remoteOutDir, "outputs", "remote-verification.jsonl");
+  const preSnapMap = prewriteGateReady ? snapshotDirectoryJsonFiles(remoteOutDir) : new Map();
   const stage = prewriteGateReady
     ? deps.runTiangongJsonStage("remote_verify_precommit", remoteArgs)
     : deps.skippedPrewriteStage(
@@ -679,21 +703,52 @@ export function runRemoteVerifyFinalizeStageBody({
         "Skipped because schema, QA, canonical support, location audit, or post-authoring curation gate is not ready.",
       );
   if (prewriteGateReady) {
-    stage.report_file = deps.reportFileFromCliStage(
-      stage,
-      ["files.report"],
-      path.join(remoteOutDir, "outputs", "remote-verification-report.json"),
-    );
+    if (stage.spawned === false) {
+      stage.report_file = null;
+      prewriteGateBlockers.push({
+        code: String(stage.report?.error_code || "remote_verify_stage_not_spawned"),
+        stage: "remote_verify_precommit",
+        message:
+          stage.stderr || "Remote precommit verification was refused before process execution.",
+      });
+      return { stage, reportFile: null };
+    }
+    const candidate = deps.reportFileFromCliStage(stage, ["files.report"], fallbackReport);
+    const fresh = areRemoteVerifyArtifactsFresh({
+      candidate,
+      remoteOutDir,
+      fallbackChecks,
+      preSnapMap,
+      resolveRepoPath: deps.resolveRepoPath,
+    });
+    stage.report_file = fresh ? candidate : null;
     reportFile = stage.report_file ?? null;
     if (
-      stage.report?.schema === "tiangong-foundry.edge-support-precommit.v1" &&
+      (stage.report?.schema === "tiangong-foundry.edge-support-precommit.v1" ||
+        stage.report?.schema === "tiangong-foundry.typed-cli-v4-remote-verify.v1") &&
       stage.status !== "passed_remote_verification"
     ) {
       prewriteGateBlockers.push({
-        code: "edge_precommit_verification_blocked",
+        code:
+          stage.report?.schema === "tiangong-foundry.typed-cli-v4-remote-verify.v1"
+            ? "typed_cli_precommit_verification_blocked"
+            : "edge_precommit_verification_blocked",
         stage: "remote_verify_precommit",
         message:
           "Resolve the exact remote identity and dependency checks before requesting write approval.",
+        report: deps.repoRelativeMaybe(reportFile),
+      });
+    } else if (!reportFile) {
+      prewriteGateBlockers.push({
+        code: "remote_verify_report_stale_or_missing",
+        stage: "remote_verify_precommit",
+        message: "Remote precommit verification did not produce a fresh report artifact.",
+      });
+    } else if (stage.exit_code !== undefined && stage.exit_code !== 0) {
+      prewriteGateBlockers.push({
+        code: "remote_verify_stage_failed",
+        stage: "remote_verify_precommit",
+        message: "Remote precommit verification exited with a non-zero status.",
         report: deps.repoRelativeMaybe(reportFile),
       });
     }

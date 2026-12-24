@@ -8,6 +8,8 @@ import type {
   FoundryCommandSpecSpawnResult,
 } from "@tiangong-lca/cli/command-spec";
 
+import { createAuthorizedReadyScopeLookup } from "../finalize-owners/handoff-report-freshness.ts";
+import { redactCredentialText } from "../finalize-owners/secret-redaction.ts";
 import type { BlockedScopeReportInput, LibraryDecisionApply } from "./decision-apply.ts";
 import type { JsonRecord } from "./entity-projection.ts";
 import { createReadyScopeCommandExecutor } from "./ready-scope-command.ts";
@@ -16,14 +18,11 @@ import { scheduleReadyScopes, type ReadyScopeScheduleItem } from "./ready-scope-
 interface SelectedScope extends ReadyScopeScheduleItem {
   bundle_dir: unknown;
   rewritten_process_file: unknown;
+  handoff_plan: string | null;
   commit_command: unknown;
   verify_command: unknown;
 }
-
-interface SelectedScopeResult {
-  checkpoint: JsonRecord;
-  blocked: JsonRecord | null;
-}
+type SelectedScopeResult = { checkpoint: JsonRecord; blocked: JsonRecord | null };
 
 interface ReadyProcessScopeRunnerDependencies {
   asText: (value: unknown) => string;
@@ -59,44 +58,20 @@ export interface ReadyProcessScopeRunInput {
   cliPackage: string;
 }
 
-function isJsonRecord(value: unknown): value is JsonRecord {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
 function jsonRecord(value: unknown): JsonRecord {
-  return isJsonRecord(value) ? value : {};
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonRecord) : {};
 }
-
-export function createReadyProcessScopeRunner({
-  asText,
-  ensureArray,
-  fileExists,
-  nowIso,
-  readJson,
-  readJsonLines,
-  repoRelativeMaybe,
-  repoRelativePath,
-  resolveArtifactPath,
-  writeJson,
-  writeJsonLines,
-  blockRow,
-  buildBlockedScopeReport,
-  executeCommandSpec,
-}: ReadyProcessScopeRunnerDependencies) {
-  const commandExecutor = createReadyScopeCommandExecutor({
-    resolveArtifactPath,
-    repoRelativePath,
-    ...(executeCommandSpec ? { executeCommandSpec } : {}),
-  });
+export function createReadyProcessScopeRunner(deps: ReadyProcessScopeRunnerDependencies) {
+  const { asText, repoRelativeMaybe, repoRelativePath } = deps;
+  const commandExecutor = createReadyScopeCommandExecutor(deps);
   function scopeRowsFromFile(scopeFile: string | null): JsonRecord[] {
-    if (!scopeFile || !fileExists(scopeFile)) return [];
-    if (scopeFile.toLowerCase().endsWith(".jsonl")) return readJsonLines(scopeFile);
-    const value: unknown = readJson(scopeFile);
+    if (!scopeFile || !deps.fileExists(scopeFile)) return [];
+    if (scopeFile.toLowerCase().endsWith(".jsonl")) return deps.readJsonLines(scopeFile);
+    const value: unknown = deps.readJson(scopeFile);
     if (Array.isArray(value)) return value;
-    const record = jsonRecord(value);
-    if (Array.isArray(record.rows)) return record.rows.map(jsonRecord);
-    if (Array.isArray(record.scopes)) return record.scopes.map(jsonRecord);
-    return [record];
+    const rec = jsonRecord(value);
+    const list = Array.isArray(rec.rows) ? rec.rows : Array.isArray(rec.scopes) ? rec.scopes : null;
+    return list ? list.map(jsonRecord) : [rec];
   }
 
   function commandValueFromScope(scope: JsonRecord, key: string): unknown {
@@ -123,17 +98,27 @@ export function createReadyProcessScopeRunner({
     cliPackage,
   }: ReadyProcessScopeRunInput): Promise<JsonRecord> {
     const scopeRows = scopeRowsFromFile(scopeFile);
-    const readyIds = new Set(ensureArray(resolution.ready_scope_ids).map(asText));
+    const lookupAuthorizedScope = createAuthorizedReadyScopeLookup({
+      ...deps,
+      resolution,
+      requireVersionBinding: commit && !deps.executeCommandSpec,
+    });
     const selectedScopes: SelectedScope[] = scopeRows.map((scope, inputIndex) => {
       const commitCommand = commandValueFromScope(scope, "commit_command");
       const verifyCommand = commandValueFromScope(scope, "verify_command");
+      const handoffPlan =
+        asText(
+          scope.handoff_plan || scope.commit_handoff_plan || commandValueFromScope(scope, "plan"),
+        ) || null;
       return {
         process_id: asText(scope.process_id || scope.id),
-        process_version: asText(scope.process_version || scope.version) || "00.00.001",
+        process_version:
+          asText(scope.process_version || scope.version) || (commit ? "" : "00.00.001"),
         state: asText(scope.state || scope.closure_status || jsonRecord(scope.checkpoint).state),
         bundle_dir: scope.bundle_dir,
         rewritten_process_file:
           scope.rewritten_process_file || jsonRecord(scope.checkpoint).rewritten_process_file,
+        handoff_plan: handoffPlan,
         commit_command: commitCommand,
         verify_command: verifyCommand,
         input_index: inputIndex,
@@ -144,10 +129,10 @@ export function createReadyProcessScopeRunner({
     });
     const logDir = path.join(outDir, "logs");
     async function executeScope(scope: SelectedScope): Promise<SelectedScopeResult> {
-      const isReady =
-        readyIds.has(scope.process_id) || scope.state === "ready" || scope.state === "";
+      const authorized = lookupAuthorizedScope(scope.process_id, scope.process_version);
+      const isReady = Boolean(authorized) && (!scope.state || scope.state === "ready");
       if (!isReady) {
-        const row = blockRow(
+        const blocked = deps.blockRow(
           scope,
           { dataset_type: "process", id: scope.process_id, version: scope.process_version },
           "scope_not_ready",
@@ -162,36 +147,48 @@ export function createReadyProcessScopeRunner({
             state: "blocked_deferred",
             reason: "scope_not_ready",
           },
-          blocked: row,
+          blocked,
         };
       }
       const commandStages: JsonRecord[] = [];
       let state = dryRun ? "dry_run_planned" : "commit_handoff_planned";
-      if (commit && scope.commit_command) {
+      if (commit && (scope.commit_command || scope.verify_command)) {
         const token = `${scope.process_id}-${scope.process_version}`.replace(
           /[^A-Za-z0-9_.-]+/gu,
           "-",
         );
-        const commitStage = await commandExecutor.run(scope.commit_command, {
+        const base = {
           cwd: commandCwd,
           logDir,
           token,
-          stage: "commit",
           environment: commandEnvironment,
-        });
-        commandStages.push(commitStage);
-        if (commitStage.exit_code === 0 && scope.verify_command) {
-          const verifyStage = await commandExecutor.run(scope.verify_command, {
-            cwd: commandCwd,
-            logDir,
-            token,
-            stage: "verify",
-            environment: commandEnvironment,
-          });
-          commandStages.push(verifyStage);
-          state = verifyStage.exit_code === 0 ? "verified" : "verify_failed";
+          expectedScope: {
+            datasetType: "process",
+            id: scope.process_id,
+            version: scope.process_version,
+          },
+          scopeHandoffPlanPath: scope.handoff_plan,
+          authorizedHandoffPlanPath: authorized?.handoffPlanPath ?? null,
+          authorizedRewrittenFile: authorized?.rewrittenProcessFile ?? null,
+        };
+        const pairQ = commandExecutor.qualifyPair(scope.commit_command, scope.verify_command, base);
+        if (!pairQ.ok) {
+          commandStages.push(...pairQ.results);
+          state = "commit_failed";
         } else {
-          state = commitStage.exit_code === 0 ? "committed" : "commit_failed";
+          const commitStage = await commandExecutor.run(scope.commit_command, {
+            ...base,
+            stage: "commit",
+          });
+          commandStages.push(commitStage);
+          if (commitStage.exit_code === 0) {
+            const verifyStage = await commandExecutor.run(scope.verify_command, {
+              ...base,
+              stage: "verify",
+            });
+            commandStages.push(verifyStage);
+            state = verifyStage.exit_code === 0 ? "verified" : "verify_failed";
+          } else state = "commit_failed";
         }
       }
       return {
@@ -230,35 +227,37 @@ export function createReadyProcessScopeRunner({
               process_version: entry.item.process_version,
               state: "commit_failed",
               reason: "scope_execution_exception",
-              command_stages: [{ stage: "commit", exit_code: 1, error: String(entry.error) }],
+              command_stages: [
+                { stage: "commit", exit_code: 1, error: redactCredentialText(String(entry.error)) },
+              ],
             },
             blocked: null,
           }
         : entry.value,
     );
     const checkpoints = scopeResults.map((result) => result.checkpoint);
-    const blocked = scopeResults
-      .map((result) => result.blocked)
-      .filter((row): row is JsonRecord => Boolean(row));
+    const blocked = scopeResults.map((r) => r.blocked).filter((r): r is JsonRecord => Boolean(r));
     const checkpointPath = path.join(outDir, "scope-checkpoints.jsonl");
     const blockedPath = path.join(outDir, "blocked-scope-ledger.jsonl");
     const blockedReportPath = path.join(outDir, "blocked-scope-report.json");
     const reportPath = path.join(outDir, "dataset-process-scope-run-report.json");
-    writeJsonLines(checkpointPath, checkpoints);
-    writeJsonLines(blockedPath, blocked);
-    const blockedReport = buildBlockedScopeReport({
+    deps.writeJsonLines(checkpointPath, checkpoints);
+    deps.writeJsonLines(blockedPath, blocked);
+    const blockedReport = deps.buildBlockedScopeReport({
       command: "dataset-process-scope-run",
       blockedRows: blocked,
       blockedLedgerPath: blockedPath,
       reportPath: blockedReportPath,
     });
-    writeJson(blockedReportPath, blockedReport);
+    deps.writeJson(blockedReportPath, blockedReport);
+    const countState = (states: readonly string[]) =>
+      checkpoints.filter((row) => states.includes(asText(row.state))).length;
     const commandFailures = checkpoints.filter((row) =>
       ["commit_failed", "verify_failed"].includes(asText(row.state)),
     );
     const report = {
       schema_version: 1,
-      generated_at_utc: nowIso(),
+      generated_at_utc: deps.nowIso(),
       status:
         commandFailures.length > 0
           ? "failed"
@@ -273,11 +272,9 @@ export function createReadyProcessScopeRunner({
       parallel,
       counts: {
         selected_scopes: selectedScopes.length,
-        ready_scopes_planned: checkpoints.filter((row) =>
-          ["dry_run_planned", "commit_handoff_planned"].includes(asText(row.state)),
-        ).length,
-        committed: checkpoints.filter((row) => row.state === "committed").length,
-        verified: checkpoints.filter((row) => row.state === "verified").length,
+        ready_scopes_planned: countState(["dry_run_planned", "commit_handoff_planned"]),
+        committed: countState(["committed"]),
+        verified: countState(["verified"]),
         command_failures: commandFailures.length,
         blocked_scopes_deferred: blocked.length,
       },
@@ -302,7 +299,7 @@ export function createReadyProcessScopeRunner({
         command_stages: row.command_stages,
       })),
     };
-    writeJson(reportPath, report);
+    deps.writeJson(reportPath, report);
     return report;
   }
 

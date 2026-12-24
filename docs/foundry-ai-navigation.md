@@ -27,8 +27,8 @@ checkPaths:
   - specs/import-profiles.json
   - test/README.md
 lastReviewedAt: 2026-12-24
-lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
-lastReviewedNote: "Foundry #408. Located the annual recovery and source-context boundaries in bundle sampling."
+lastReviewedCommit: 262716a2371f0b83186f2dc4c3412f29f1be6f74
+lastReviewedNote: "Foundry #419 migrated production-contact-draft and Dev-CLI dry-run/remote-verify/accepted-diff adapters to installed @tiangong-lca/cli@0.4.6 with fail-closed pre-spawn legacy batch guards and aligned README/AGENTS commands. Public runtime, authorization, and no-replay contracts are unchanged."
 ---
 
 # Foundry AI Navigation
@@ -108,7 +108,7 @@ For wrong BAFU category decision/artifact semantics, navigate to `category-map-p
 
 For same-id/version commit ambiguity, start at `src/lib/same-identity-commit-recovery.ts`; it is the shared structured-evidence classifier for both process and batch. Process orchestration remains in `src/lib/bafu-orchestration/process-handoff.ts`, with bounded argv helpers in `process-handoff-plan.ts` and `process-handoff-closeout.ts`. Batch discovery, verification retry, and closeout remain in `src/lib/batch-orchestration/post-write-handoff.ts`. Neither path may replay the mutation or treat display text alone as authority; follow the existing verifier for exact owner/state/id/version/payload/root proof.
 
-The typed runtime command owners are `src/commands/cli-wrappers.ts`, `execution-capsule.ts`, and `post-write-closeout.ts`. Navigate to the wrapper for direct executable/argv delegation and process diagnostics, to the capsule for offline immutable admission and attempt-state evidence, and to closeout for already-produced commit/readback aggregation. Root uniqueness and accepted-difference decisions remain in `post-write-root-proof.ts` and `remote-verification-accepted-diff.ts`.
+The typed runtime command owners are `src/commands/cli-wrappers.ts`, `execution-capsule.ts`, and `post-write-closeout.ts`. Navigate to the wrapper for direct executable/argv delegation and process diagnostics (with installed `@tiangong-lca/cli@0.4.6` dry-run/remote-verify adapters and pre-spawn legacy batch-verb guards in `src/lib/finalize-owners/typed-cli-v4-{envelope,stage,remote-verify}.ts`), to the capsule for offline immutable admission and attempt-state evidence, and to closeout for already-produced commit/readback aggregation. Root uniqueness and accepted-difference decisions remain in `post-write-root-proof.ts` and `remote-verification-accepted-diff.ts`; the isolated production contact case splits runtime, artifacts/redaction, and report validators across `src/cases/production-contact-draft-{runtime,artifacts,reports}.ts`.
 
 The typed final command owners are `src/commands/core.ts`, `identity-preflight-run.ts`, and `post-authoring-finalize.ts`. Navigate to core for local bootstrap, environment/workflow/storage/surface diagnostics and route artifacts; to identity preflight for receipt-bound CLI argv, request/target/binding hashes, positive-only cache and stdout/disk execution evidence; and to finalize for ordered rewrite, parent cleanup, nested support, validation, curation, dry-run, mutation-manifest and handoff aggregation. Finalize treats any non-completed cleanup or null cleaned artifact as `curation_cleanup_not_ready`, preserves/reports every pre-existing stale path without deleting it, appends the blocked import ledger, writes no CommandSpec, and constructs no downstream stage. Finalize utilities live at `post-authoring-finalize-utils.ts`.
 

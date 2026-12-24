@@ -29,8 +29,8 @@ checkPaths:
   - specs/import-profiles.json
   - test/unit/zero-javascript-ratchet.test.mts
 lastReviewedAt: 2026-12-24
-lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
-lastReviewedNote: "Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; control-plane, runtime, and distribution contracts remain unchanged."
+lastReviewedCommit: 262716a2371f0b83186f2dc4c3412f29f1be6f74
+lastReviewedNote: "Foundry #419 migrated production-contact-draft and Dev-CLI dry-run/remote-verify/accepted-diff adapters to installed @tiangong-lca/cli@0.4.6 with fail-closed pre-spawn legacy batch guards and aligned README/AGENTS commands. Public runtime, authorization, and no-replay contracts are unchanged."
 ---
 
 # TianGong LCA Data Foundry
@@ -96,7 +96,7 @@ CI uses fail-closed tiered PR lanes (`docs-only`, `pr-fast` across 4 parallel `l
 
 ## Production Case TDD
 
-Production-backed development is an explicit case lane, not an ordinary test or CI secret path. The guarded contact case performs offline TIDAS validation and save-draft dry-run before reading credentials, then runs two fresh intent-bound CLI identity receipts, one bounded public `state_code=100` flow read, one bounded current-owner `state_code=0` process read, one new contact root collision probe, exactly one owner-draft contact mutation, and one unique owner/state/payload readback. A transport-ambiguous mutation is never retried automatically.
+Production-backed development is an explicit case lane, not an ordinary test or CI secret path. The guarded contact case performs offline TIDAS validation via `dataset contact validate` before reading credentials, then runs two fresh intent-bound CLI identity receipts (`auth identity-receipt`), one bounded public `state=100` flow read (`dataset flow list`), one bounded current-owner `state=0` process read (`dataset process list`), absent-target collision probes (`dataset contact get` + `dataset contact versions`), one online `dataset contact create --dry-run`, exactly one owner-draft `dataset contact create`, and one unique owner/state/payload `dataset contact get` readback. A transport-ambiguous mutation is never retried automatically.
 
 ```bash
 pnpm case:production:contact-draft -- \
@@ -106,9 +106,9 @@ pnpm case:production:contact-draft -- \
   --out-dir .foundry/cases/<new-case-id>
 ```
 
-The runner accepts no API key or alternate CLI path on argv. It reads only `TIANGONG_LCA_API_BASE_URL`, `TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY`, and `TIANGONG_LCA_TEST_API_KEY`; the test key exists only in the child environment. The env file must be a regular non-symlink file with POSIX mode `0600` or stricter and, when it is inside this repository, must be git-ignored. The new output directory must also be inside this repository, git-ignored, and reached without a symlinked parent.
+The runner accepts no API key or alternate CLI path on argv. It requires `TIANGONG_LCA_API_BASE_URL`, `TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY`, `TIANGONG_LCA_SESSION_FILE`, and `TIANGONG_LCA_OAUTH_CLIENT_ID`, plus optional paired `FOUNDRY_CASE_OWNERSHIP_CONTACT_ID` / `FOUNDRY_CASE_OWNERSHIP_CONTACT_VERSION` when binding an explicitly approved ownership contact; otherwise it discovers one existing owner-draft contact under `--expected-user-id` and fails closed with `CASE_OWNERSHIP_CONTACT_REQUIRED` if none exists. The private OAuth session reference exists only in the child environment, and every CLI child (including offline validation) runs under an isolated per-run `HOME`. Any failure after mutation dispatch normalizes to exit code `70` (`CASE_MUTATION_OUTCOME_AMBIGUOUS`) with the underlying diagnostic preserved separately. The env file must be a regular non-symlink file with POSIX mode `0600` or stricter and, when it is inside this repository, must be git-ignored. The new output directory must also be inside this repository, git-ignored, and reached without a symlinked parent.
 
-This production lane is POSIX-only. Windows execution fails closed until the runner can verify a user-exclusive ACL; Windows CI covers that refusal rather than a live case. On POSIX, the runner snapshots the exact installed CLI 0.1.28 package inside its pnpm dependency island, hashes and rechecks the full pnpm installation plus Foundry source/build/lock facts before every child boundary, executes from a clean directory with `shell=false`, fsyncs create-only private evidence, and publishes a content-addressed case manifest only after the runtime snapshot is removed. Any detected secret in stdout, a report, or a sidecar artifact fails the case and leaves only redacted failure evidence. The created contact remains isolated, unreviewed, and unpublished under the authenticated test account for later case evidence; the lane never performs review/publish transitions or mutates foreign/public/shared rows.
+This production lane is POSIX-only. Windows execution fails closed until the runner can verify a user-exclusive ACL; Windows CI covers that refusal rather than a live case. On POSIX, the runner snapshots the exact installed `@tiangong-lca/cli@0.4.6` package inside its pnpm dependency island, hashes and rechecks the full pnpm installation plus Foundry source/build/lock facts before every child boundary, executes from a clean directory with `shell=false`, fsyncs create-only private evidence, and publishes a content-addressed case manifest only after the runtime snapshot is removed. Any detected secret in stdout, a report, or a sidecar artifact fails the case and leaves only redacted failure evidence. The created contact remains isolated, unreviewed, and unpublished under the authenticated test account for later case evidence; the lane never performs review/publish transitions or mutates foreign/public/shared rows.
 
 Credential-scoped commands use `pnpm account:run -- <profile> -- <executable> [args...]`. The ignored profile supplies both the expected Supabase project ref and canonical user UUID. The wrapper resolves the pinned installed `@tiangong-lca/cli`, obtains a fresh intent-bound `auth identity-receipt`, and executes the requested argv without a shell and without inheriting unrelated parent environment variables. Production modules consume CLI primitives exclusively through the published `./command-spec`, `./batch`, `./auth-identity-receipt`, and `./runtime` subpaths; the toolchain ratchet rejects every `@tiangong-lca/cli/dist/src/**` import. Authentication bypass flags are unsupported.
 
@@ -126,12 +126,10 @@ When the release changes flow identities or ordered process exchanges, use `data
 ## Core Commands
 
 ```bash
-pnpm init:runtime
-pnpm doctor
+pnpm run doctor
 pnpm workflow:check
 pnpm storage:check
 pnpm surface:audit
-pnpm acceptance:check
 pnpm lint
 pnpm typecheck
 pnpm build
@@ -146,92 +144,44 @@ pnpm workspace:map
 pnpm capabilities:list -- --class tidas-contract-context
 pnpm profiles:list
 node src/dev-cli.ts tidas-handshake
-pnpm task:route -- --kind external-dataset-curated-import --dataset-type process --required-gates contract,schema,qa,curation
-pnpm task:route -- --kind source-evidence-dataset-development --dataset-type process --required-gates context,schema,qa,curation
 pnpm skills:source-evidence:use:document
 pnpm skills:source-evidence:use:sci
 node src/dev-cli.ts dataset-incremental-change-set-compose --request <request.json> --out-dir <fresh-output-dir>
 node src/dev-cli.ts dataset-topology-convergence-compose --request <request.json> --out-dir <fresh-output-dir>
+node src/dev-cli.ts library-batch-import --help
 ```
 
 Tests are organized by behavior layer in `test/README.md`. Use `pnpm test` for the full suite and `pnpm test:unit|test:commands|test:scenarios` for targeted checks; `pnpm test:toolchain` protects the pnpm/TS7 contract. Old incident-numbered test aliases are not part of the maintained surface.
 
-Use owner-routed execution commands for dataset work:
+Ordinary dataset tasks enter through the public `workspace`/`task` facade (`node src/dev-cli.ts workspace ...` / `node src/dev-cli.ts task ...`), while atomic dataset inspection, validation, classification audit/apply, and draft writes delegate to the installed `@tiangong-lca/cli@0.4.6` typed surface:
 
 ```bash
-node src/dev-cli.ts dataset-tidas-import \
-  --input ./source-package \
-  --output ./.foundry/workspaces/<task-id>/conversion
-
-node src/dev-cli.ts dataset-tidas-validate \
-  --rows-file ./rows/processes.jsonl \
-  --type process \
-  --out-dir ./schema
-
-pnpm exec tiangong-lca dataset curation-queue build \
-  --processes ./rows/processes.jsonl \
-  --flows ./rows/flows.jsonl \
-  --support ./rows/sources.jsonl \
-  --out-dir ./curation-queue
-
-pnpm exec tiangong-lca dataset curation-queue next \
-  --queue-dir ./curation-queue \
-  --json
-
-pnpm exec tiangong-lca dataset curation-queue verify \
-  --queue-dir ./curation-queue \
-  --type process \
-  --json
-
-node src/dev-cli.ts dataset-curation-gate \
-  --type process \
-  --rows-file ./rows/processes.jsonl \
-  --schema-report ./schema/report.json \
-  --qa-report ./qa/process-qa-report.json \
-  --schema-file ./context/process/schema.json \
-  --yaml-file ./context/process/methodology.yaml \
-  --ruleset-file ./context/process/runtime-ruleset.json \
-  --queue-dir ./curation-queue \
-  --classification-queue ./classification-authoring-queue.jsonl \
-  --location-queue ./location-authoring-queue.jsonl \
-  --identity-preflight-index ./identity-preflight-requests/identity-preflight-requests.jsonl \
-  --profile bafu
+pnpm exec tiangong-lca dataset process contract --output ./contract.json --json
+pnpm exec tiangong-lca dataset process validate --input ./process.json --output ./validation.json --json
+pnpm exec tiangong-lca dataset classification audit --type location --input ./rows/processes.jsonl --json
+pnpm exec tiangong-lca dataset process get --id <uuid> --version 00.00.001 --json
 ```
 
-Foundry does not expose dataset package-script aliases. Queue state belongs to the exact installed CLI via `pnpm exec tiangong-lca dataset curation-queue build/next/verify`; conversion, validation, QA, remote write/delete/redo, and readback verification belong to CLI-owned commands and checked-in skills. Foundry-local dataset commands are policy and artifact helpers only: curation packages, mutation manifests, commit handoff plans, closeout checks, and task completion reports.
+Foundry does not expose dataset package-script aliases, and internal stage identifiers (`dataset-tidas-import`, `dataset-tidas-validate`, `dataset-curation-gate`, `dataset-curation-cleanup`, `dataset-post-authoring-finalize`, `dataset-library-*`, `dataset-process-scope-run`) are internal owner stages orchestrated by the public `task` runtime (with `node src/dev-cli.ts library-batch-import` consuming already-converted process bundles and ready scopes for batch preflight/execution) rather than standalone public CLI commands. Conversion and schema validation belong to Rust `tidas`; typed dataset contract/validation/read/write/maintenance operations belong to `@tiangong-lca/cli`; Foundry owns policy gates, curation packages, mutation manifests, commit handoff plans, closeout checks, and task completion reports.
 
-`process-bundles/index.json` is a generic packaged-import contract, not a BAFU-only path. Bundle `manifest` and `tidas_dir` entries may be relative to the index directory; Foundry resolves them before scope projection. A batch runner may process independent bundle/entity tasks in parallel when the queue lock and dependency checks allow it. The configured parallelism belongs in the task workspace policy, and completed scopes should continue through commit and readback automatically when all hard gates pass. Missing public canonical unit groups, flow properties, or elementary flows are blocked by default; a frozen profile may instead authorize an account-local `state_code=0` candidate path that keeps private support outside the public cache and proves owner, unit-scale, closure, audit, and readback. Schema/QA blockers and unresolved reference closure always stay out of executable commit scopes. Each run that defers scopes writes both `blocked-scope-ledger.jsonl` for complete row-level blocker facts and `blocked-scope-report.json` for reason, affected-scope, dependency, human-action, and rerun summaries.
+`process-bundles/index.json` is a generic packaged-import contract, not a BAFU-only path. Bundle `manifest` and `tidas_dir` entries may be relative to the index directory; Foundry resolves them before scope projection. A batch runner may process independent bundle/entity tasks in parallel when the queue lock and dependency checks allow it. The configured parallelism belongs in the task workspace policy, and completed scopes should continue through commit and readback automatically when all hard gates pass. Missing public canonical unit groups, flow properties, or elementary flows are blocked by default; explicit task authorization (never a profile alone) may instead authorize an account-local `state_code=0` candidate path that keeps private support outside the public cache and proves owner, unit-scale, closure, audit, and readback. Schema/QA blockers and unresolved reference closure always stay out of executable commit scopes. Each run that defers scopes writes both `blocked-scope-ledger.jsonl` for complete row-level blocker facts and `blocked-scope-report.json` for reason, affected-scope, dependency, human-action, and rerun summaries.
 
 The operational entry point for the BAFU 2025 V2 full import — directory map, full command templates, blocker triage, and the current resume checklist — is `docs/bafu-import-runbook.md`.
 
-For BAFU ready-scope resumes, `dataset-bafu-batch-import-run` supports `--pending-only` to filter already verified and active human-review scopes before `--limit`, `--selection-order estimated-weight-asc` to process lighter scopes first, `--pause-file` for graceful operator pauses, and `--stop-after-blocked <n>` to stop claiming new scopes once a blocker pattern is repeating. When starting a fresh batch directory, pass one or more `--ledger-source-dir <previous-batch-or-import-ledger-dir>` values so `--pending-only` can carry forward prior `ok.scopes.verified`, `ok.flows.verified`, active blocked scopes, and verified support identities while the new batch still writes its own independent ledgers. `--preflight-only` writes a read-only selected-scope plan without requiring `--commit` or starting remote writes. The runner also maintains `import-ledger/verified-support-identities.jsonl`; every profile caches verified contact/source support, and an adapter that explicitly enables unmatched FP/UG support additionally caches verified unitgroup/flowproperty identities. Later dependent scopes may reuse those identities only after support closeout/readback; a failed support scope is deferred while independent ready scopes may continue. Use `dataset-bafu-universe-coverage-report` with explicit `--ledger-source-dir` values to compare the full input `process-bundles/index.json` and `tidas/processes` universe against ready scopes, verified ledgers, retry ledgers, active blockers, and process-referenced product flow coverage. Retryable tool/network failures such as npm registry lookup failures are written to `failed.scopes.retry.jsonl` instead of active human-review.
+For ready-scope batch resumes, run `node src/dev-cli.ts library-batch-import --profile <bafu|uslci|worldsteel> ...` with `--pending-only` to filter already verified and active human-review scopes before `--limit`, `--selection-order estimated-weight-asc` to process lighter scopes first, `--pause-file` for graceful operator pauses, and `--stop-after-blocked <n>` to stop claiming new scopes once a blocker pattern is repeating. When starting a fresh batch directory, pass one or more `--ledger-source-dir <previous-batch-or-import-ledger-dir>` values so `--pending-only` can carry forward prior `ok.scopes.verified`, `ok.flows.verified`, active blocked scopes, and verified support identities while the new batch still writes its own independent ledgers. `--preflight-only` writes a read-only selected-scope plan without requiring `--commit` or starting remote writes. The runner also maintains `import-ledger/verified-support-identities.jsonl`; every profile caches verified contact/source support, and an adapter that explicitly enables unmatched FP/UG support additionally caches verified unitgroup/flowproperty identities. Later dependent scopes may reuse those identities only after support closeout/readback; a failed support scope is deferred while independent ready scopes may continue. Retryable tool/network failures such as npm registry lookup failures are written to `failed.scopes.retry.jsonl` instead of active human-review.
 
-Whole-library packaged imports should first deduplicate root TIDAS entities, then project the resulting decisions back to process scopes:
+Whole-library packaged imports deduplicate root TIDAS entities and project decisions back to process scopes through prerequisite internal library-resolution stages (`dataset-library-index-build`, `dataset-library-authoring-plan`, `dataset-library-decisions-apply`). `node src/dev-cli.ts library-batch-import` consumes the resulting `ready-scopes.jsonl` and `process-bundles` to run preflight or ready-scope execution (note: on installed `@tiangong-lca/cli@0.4.6`, legacy batch commit/verify commands are blocked pre-spawn with `cli_v4_legacy_batch_command_removed`, so executable batch commits require the public `task` workflow or a successor CLI exposing batch-apply):
 
 ```bash
-node src/dev-cli.ts dataset-library-index-build \
-  --source-dir <converted-library-root> \
+node src/dev-cli.ts library-batch-import \
+  --profile bafu \
+  --run-dir <run-dir> \
+  --scope-file <run-dir>/library-resolution/ready-scopes.jsonl \
   --process-bundles-dir <converted-library-root>/process-bundles \
-  --out-dir <run-dir>/library-index
-
-node src/dev-cli.ts dataset-library-authoring-plan \
-  --library-index <run-dir>/library-index \
-  --out-dir <run-dir>/authoring-plan
-
-node src/dev-cli.ts dataset-library-decisions-apply \
-  --library-index <run-dir>/library-index \
-  --decisions-dir <run-dir>/decisions \
-  --out-dir <run-dir>/library-resolution
-
-node src/dev-cli.ts dataset-process-scope-run \
-  --process-bundles-dir <converted-library-root>/process-bundles \
-  --library-resolution <run-dir>/library-resolution/library-resolution.json \
-  --scope-file <run-dir>/library-resolution/scope-checkpoints.jsonl \
-  --parallel 5 \
-  --dry-run
+  --preflight-only
 ```
 
-`dataset-library-decisions-apply` writes `<run-dir>/library-resolution/blocked-scope-report.json` every time it evaluates scope closure. `dataset-process-scope-run` writes `<run-dir>/process-scope-run/blocked-scope-report.json` for runner-level deferrals such as non-ready scopes.
+`<run-dir>/library-resolution/ready-scopes.jsonl` is generated by the prerequisite library-resolution stage (`dataset-library-decisions-apply`), which also writes `<run-dir>/library-resolution/blocked-scope-report.json` every time it evaluates scope closure. `dataset-process-scope-run` writes `<run-dir>/process-scope-run/blocked-scope-report.json` for runner-level deferrals such as non-ready scopes.
 
 During `dataset-bundle-sample-rows`, a missing English annual field can be filled only from one complete, explicitly annual quantity on the Process trace. The target must be a single English text item, optionally wrapped in a one-element array. The sampler preserves real observations, other languages and compound or annotated statements for review. It does not derive a period from a reference year, promote an exchange quantity or concatenate alternatives. An existing three-digit grouping convention accepts `1,234 kg/year`. Ambiguous punctuation such as `1,5 kg/year` cannot authorize a repair. A sample still needs the ordinary cleanup, validation and authoring gates.
 
@@ -300,7 +250,7 @@ Installed shared runtime skills such as `.agents/skills/tiangong-kb-sci-search/`
 - `tasks/`: lightweight task queue and task templates.
 - `.foundry/`: ignored runtime state and generated workspaces.
 
-Remote writes are never ungated. A task must pass schema, QA, curation, cleanup, dry-run, mutation-manifest/reference-closure, commit handoff, and post-write verification gates before any database mutation. When deterministic source/contact rewrites create a writable shared contact or source dependency, Foundry may prepare a separate support finalize/handoff artifact, but dependent process/flow/lifecyclemodel scopes remain blocked until that support row is committed through the published CLI and verified. When the task write policy permits automated batch commit, ready scopes may commit without per-row human approval; human input is reserved for policy changes, exceptional waivers, and support gaps not already covered by a frozen profile's explicit account-local policy.
+Remote writes are never ungated. A task must pass schema, QA, curation, cleanup, dry-run, mutation-manifest/reference-closure, commit handoff, and post-write verification gates before any database mutation. When deterministic source/contact rewrites create a writable shared contact or source dependency, Foundry may prepare a separate support finalize/handoff artifact, but dependent process/flow/lifecyclemodel scopes remain blocked until that support row is committed through the published CLI and verified. When the task write policy permits automated batch commit, ready scopes may commit without per-row human approval; human input is reserved for policy changes, exceptional waivers, and support gaps not already covered by explicit task authorization.
 
 Tasks may set `account_intent.account_mode` to `production-test` for strict payload verification. Ordinary tasks retain the narrowly proven import-trace `traceHash` normalization path. See [public verification policy](docs/public-runtime-contract.md#account-verification-mode).
 

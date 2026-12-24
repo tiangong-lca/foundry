@@ -1,12 +1,21 @@
 import { taskAuthorizationAllows } from "../task-authorization.ts";
+import { isRetainedLegacyCliRuntime } from "../cli-compatibility-capabilities.ts";
+import { resolveTiangongLcaCliRuntimeCommand } from "../foundry-runtime-utils.ts";
 import {
   verifiedReferenceLedgerProof,
   writeMutationManifestReport,
   type ArtifactEnvelope,
+  type ManifestEvidenceContract,
   type MutationManifestArgs,
 } from "./internal/mutation-manifest-report.ts";
 import * as mutationManifestWorkflow from "./internal/mutation-manifest-workflow.ts";
+import { resolveAuthoritativeExpectedOrigin } from "../finalize-owners/typed-cli-v4-envelope.ts";
+import { readImmutableFileSnapshot } from "./internal/workflow-evidence-primitives.ts";
 import { type JsonRecord } from "./internal/workflow-context-types.ts";
+import {
+  TYPED_V4_REMOTE_VERIFY_SCHEMA,
+  readRemoteVerifyCheckRows,
+} from "./internal/workflow-remote-verify-contract.ts";
 
 const {
   asText,
@@ -68,6 +77,7 @@ function asRecord(value: unknown): JsonRecord {
 export function runDatasetMutationManifest({
   repoRoot,
   options = {},
+  trustedContext,
 }: MutationManifestArgs = {}): JsonRecord {
   const datasetType = datasetTypeFromOptions(options);
   if (options.help) {
@@ -138,12 +148,57 @@ export function runDatasetMutationManifest({
   );
   const defaultOut = `.foundry/workspaces/${datasetType}-dataset-mutation-manifest`;
   const outDir = resolveRepoPath(root, options.outDir || defaultOut)!;
-  const targetUserId = asText(
-    options.targetUserId ??
-      options.targetOwnerId ??
-      dryRunReportArtifact?.value?.target_user_id_override ??
-      process.env.FOUNDRY_TARGET_USER_ID,
+  const env = trustedContext?.executionEnvironment ?? process.env;
+  const verifiedProjectRef =
+    asText(trustedContext?.verifiedProjectRef ?? env.FOUNDRY_VERIFIED_PROJECT_REF) || null;
+  const verifiedUserId = asText(trustedContext?.verifiedUserId ?? env.FOUNDRY_VERIFIED_USER_ID);
+  const hasTypedArtifact = Boolean(
+    dryRunReportArtifact?.value?.schema === "tiangong-foundry.typed-cli-v4-dry-run.v1" ||
+    remoteVerifyArtifact?.value?.schema === TYPED_V4_REMOTE_VERIFY_SCHEMA,
   );
+  const resolvedRuntimeVersion =
+    trustedContext?.evidenceContract === undefined
+      ? resolveTiangongLcaCliRuntimeCommand(env, root).package_version
+      : null;
+  const evidenceContract: ManifestEvidenceContract =
+    trustedContext?.evidenceContract === "edge_support"
+      ? "edge_support"
+      : trustedContext?.evidenceContract === "legacy"
+        ? hasTypedArtifact
+          ? "typed_v4"
+          : "legacy"
+        : trustedContext?.evidenceContract === "typed_v4" ||
+            Boolean(verifiedProjectRef || verifiedUserId) ||
+            hasTypedArtifact ||
+            !isRetainedLegacyCliRuntime(resolvedRuntimeVersion)
+          ? "typed_v4"
+          : "legacy";
+  const candidateTargets = [
+    options.targetUserId,
+    options.targetOwnerId,
+    dryRunReportArtifact?.value?.target_user_id_override,
+    env.FOUNDRY_TARGET_USER_ID,
+  ]
+    .map((entry) => asText(entry))
+    .filter(Boolean);
+  const requestedTargetUserId = candidateTargets[0] ?? "";
+  const enforceVerifiedUser = Boolean(
+    verifiedUserId && (evidenceContract !== "legacy" || remoteVerifyArtifact),
+  );
+  const accountConflictBlockers: JsonRecord[] = [];
+  if (enforceVerifiedUser) {
+    const conflicting = candidateTargets.find((entry) => entry !== verifiedUserId);
+    if (conflicting) {
+      accountConflictBlockers.push({
+        code: "remote_verify_target_user_mismatch",
+        stage: "remote_verify",
+        message: "Mutation manifest target user conflicts with FOUNDRY_VERIFIED_USER_ID.",
+        expected: verifiedUserId,
+        actual: conflicting,
+      });
+    }
+  }
+  const targetUserId = enforceVerifiedUser ? verifiedUserId : requestedTargetUserId;
   const profileId = String(options.profile || "generic")
     .trim()
     .toLowerCase();
@@ -235,7 +290,8 @@ export function runDatasetMutationManifest({
     throw new Error("--schema-report is required for mutation manifest generation.");
   }
 
-  const rows = readRows(rowsFile);
+  const rowsSnapshot = readImmutableFileSnapshot(rowsFile);
+  const rows = readRows(rowsFile, () => rowsSnapshot.text);
   const referenceRows = readRowsIfExists(referenceRowsFile);
   const schemaRows = mapSchemaRows(schemaReportArtifact.value);
   const curationEntities = mapCurationEntities(curationGateArtifact?.value);
@@ -266,27 +322,69 @@ export function runDatasetMutationManifest({
     patchApplyArtifact || patchEvidenceFile
       ? readPatchApplyContext(root, patchApplyArtifact, patchEvidenceFile)
       : null;
-  const evidenceScopeBlockers = buildEvidenceScopeBlockers({
-    repoRoot: root,
-    rowsFile,
-    schemaReportArtifact,
-    curationGateArtifact,
-    dryRunReportArtifact,
-    cleanupArtifact,
-    patchApplyArtifact,
-    patchApplyContext,
-    patchCollectArtifact,
-    requirePatchCollectReport,
-    remoteVerifyArtifact,
-    identityDecisionApplyContext,
-    requireCurationGate:
-      options.requireCurationGate === undefined
-        ? !(datasetType === "support" || supportDatasetTypes.has(datasetType))
-        : options.requireCurationGate === true || options.requireCurationGate === "true",
-    identityReferenceRewriteContext,
-    unresolvedExchangeExternalizationContext,
-    canonicalSupportRewriteContext,
+  const originResolution = resolveAuthoritativeExpectedOrigin({
+    verifiedProjectRef,
+    callerEnvironment: options.expectedEnvironment,
+    apiBaseUrl: env.TIANGONG_LCA_API_BASE_URL,
   });
+  const environmentConflictBlockers: JsonRecord[] = originResolution.conflicts.map((conflict) => ({
+    code: "remote_verify_environment_mismatch",
+    stage: "remote_verify",
+    message: conflict.message,
+    ...(conflict.expected !== undefined ? { expected: conflict.expected } : {}),
+    ...(conflict.actual !== undefined ? { actual: conflict.actual } : {}),
+  }));
+  const expectedEnvironment = originResolution.origin;
+  const requestedRootPolicy = asText(
+    trustedContext?.expectedRootPolicy ?? options.remoteRootPolicy ?? options.rootPolicy,
+  ).toLowerCase();
+  const expectedRootPolicy =
+    requestedRootPolicy === "candidate" || requestedRootPolicy === "existing"
+      ? requestedRootPolicy
+      : null;
+  const rawCompareOption = options.compareRootPayload ?? options.remoteCompareRootPayload;
+  const expectedCompareRootPayload =
+    trustedContext?.expectedCompareRootPayload !== undefined
+      ? trustedContext.expectedCompareRootPayload
+      : rawCompareOption !== undefined
+        ? rawCompareOption === true || rawCompareOption === "true"
+        : null;
+  const evidenceScopeBlockers = [
+    ...accountConflictBlockers,
+    ...environmentConflictBlockers,
+    ...buildEvidenceScopeBlockers({
+      repoRoot: root,
+      rowsFile,
+      finalRowsSha256: rowsSnapshot.sha256,
+      rows,
+      datasetType,
+      referenceRowsFile,
+      schemaReportArtifact,
+      curationGateArtifact,
+      dryRunReportArtifact,
+      cleanupArtifact,
+      patchApplyArtifact,
+      patchApplyContext,
+      patchCollectArtifact,
+      requirePatchCollectReport,
+      expectedTargetUserId: targetUserId || null,
+      expectedEnvironment,
+      requireTypedV4Evidence: evidenceContract === "typed_v4",
+      evidenceContract,
+      expectedRootPolicy,
+      expectedCompareRootPayload,
+      validateEdgeSupportPrecommit: trustedContext?.validateEdgeSupportPrecommit,
+      remoteVerifyArtifact,
+      identityDecisionApplyContext,
+      requireCurationGate:
+        options.requireCurationGate === undefined
+          ? !(datasetType === "support" || supportDatasetTypes.has(datasetType))
+          : options.requireCurationGate === true || options.requireCurationGate === "true",
+      identityReferenceRewriteContext,
+      unresolvedExchangeExternalizationContext,
+      canonicalSupportRewriteContext,
+    }),
+  ];
   evidenceScopeBlockers.push(
     ...buildFullContextAiCompletionBlockers({
       repoRoot: root,
@@ -317,6 +415,7 @@ export function runDatasetMutationManifest({
       rows,
       datasetType,
       remoteVerifyArtifact,
+      targetUserId: targetUserId || null,
       provenReferenceKeys: new Set([
         ...identityReferenceRewriteProofKeys(identityReferenceRewriteContext),
         ...sourceReferenceRewriteProofKeys(sourceReferenceRewriteContext),
@@ -394,6 +493,26 @@ export function runDatasetMutationManifest({
       repoRelativePath(root, rowsFile);
   }
 
+  const remoteRootCheckByRowIndex = new Map<number, JsonRecord>();
+  if (
+    remoteVerifyArtifact?.value &&
+    evidenceScopeBlockers.every((b) => b.stage !== "remote_verify")
+  ) {
+    const checksRead = readRemoteVerifyCheckRows(root, remoteVerifyArtifact.value);
+    if (checksRead.readable && !checksRead.conflict) {
+      for (const c of checksRead.rows) {
+        if (
+          c.role === "root" &&
+          c.status === "ok" &&
+          typeof c.row_index === "number" &&
+          Number.isInteger(c.row_index) &&
+          !asText(c.path).endsWith("#readback")
+        ) {
+          remoteRootCheckByRowIndex.set(c.row_index, c);
+        }
+      }
+    }
+  }
   const writeItems = writeEntries.map(({ row, identity, index }) => {
     const itemDatasetType = identity.dataset_type || datasetType;
     const key = identityKey(identity);
@@ -411,6 +530,7 @@ export function runDatasetMutationManifest({
       curationGateProvided: Boolean(curationGateArtifact),
       dryRun,
       remoteVerifyBlockers,
+      remoteRootCheck: remoteRootCheckByRowIndex.get(index) ?? null,
       targetUserId,
       cleanupStatus: cleanupArtifact?.value?.status ?? "not_provided",
       patchApplyContext,
@@ -445,6 +565,7 @@ export function runDatasetMutationManifest({
     outDir,
     datasetType,
     rowsFile,
+    rowsSnapshot,
     referenceRowsFile,
     referenceRows,
     targetUserId,

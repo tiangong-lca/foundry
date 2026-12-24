@@ -20,8 +20,8 @@ checkPaths:
   - specs/module-budgets.json
   - test/**
 lastReviewedAt: 2026-12-24
-lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
-lastReviewedNote: "Foundry #408. Added contract coverage for ambiguous quantities, multilingual preservation and independent trace handling."
+lastReviewedCommit: 262716a2371f0b83186f2dc4c3412f29f1be6f74
+lastReviewedNote: "Foundry #419: reviewed test/README.md after adding CLI 0.4.6 command-surface probe, docs command-surface check, and fixture-scoped run-internal-stage manifest default; directory layout, scripts, and ratchets remain accurate."
 ---
 
 # Test Layout

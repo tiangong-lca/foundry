@@ -31,7 +31,7 @@ import {
   assertReceiptBoundHandoffAccount,
   traceHashNormalizationAllowed,
 } from "../production-case-policy.ts";
-
+import { guardV4LegacyBatchStage } from "../finalize-owners/typed-cli-v4-stage.ts";
 type BatchRuntimeHelpers = ReturnType<typeof createLibraryBatchRuntimeHelpers>;
 
 export function createLibraryBatchStageServices({
@@ -221,7 +221,7 @@ export function createLibraryBatchStageServices({
     assertReceiptBoundHandoffAccount,
     assertCommandSpecBindsArtifact,
     assertCommandSpecArtifactsCurrent,
-    runStage,
+    runStage: guardV4LegacyBatchStage(runStage, repoRoot, process.env),
     sleep: (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)),
     traceHashNormalizationAllowed,
     acceptTraceHashOnlyRemoteVerificationMismatch,

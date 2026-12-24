@@ -34,6 +34,7 @@ import { createDecisionTaskUtils } from "./lib/decision-task-utils.ts";
 import { parseArgs, parseScalar } from "./lib/foundry-args.ts";
 import { createFoundryCommandDispatcher, runFoundryCli } from "./lib/foundry-cli.ts";
 import { exitCodeForCommand, usage } from "./lib/foundry-command-registry.ts";
+import { isRetainedLegacyCliRuntime } from "./lib/cli-compatibility-capabilities.ts";
 import { createFoundryRuntimeUtils } from "./lib/foundry-runtime-utils.ts";
 import { resolveFoundryRuntimePaths } from "./lib/foundry-runtime-paths.ts";
 import { createFullContextProofUtils } from "./lib/full-context-proof.ts";
@@ -200,7 +201,7 @@ export function createFoundryApplication({ repoRoot, utilities }: FoundryApplica
     runTidasRowsValidation: (options: Record<string, unknown>) =>
       runTidasRowsValidation({ repoRoot, options }),
     runTiangongJsonStage: (stage: string, args: string[]) =>
-      cliWrapperCommands.runDatasetQaStage(stage, args) ??
+      cliWrapperCommands.runDatasetFinalizeCliStage(stage, args) ??
       runtime.runTiangongJsonStage(stage, args),
     writeFinalizeImportLedger: importLedgerUtils.writeFinalizeImportLedger,
   });
@@ -246,7 +247,19 @@ export function createFoundryApplication({ repoRoot, utilities }: FoundryApplica
       runDatasetAuthoringTaskBuild,
       runDatasetCurationCleanup,
       runDatasetCurationGate,
-      runDatasetMutationManifest,
+      runDatasetMutationManifest: (input: Parameters<typeof runDatasetMutationManifest>[0]) =>
+        runDatasetMutationManifest({
+          ...input,
+          trustedContext: {
+            ...(input?.trustedContext ?? {}),
+            evidenceContract:
+              input?.trustedContext?.evidenceContract ??
+              (isRetainedLegacyCliRuntime(runtime.resolveTiangongLcaCliCommand().package_version)
+                ? "legacy"
+                : "typed_v4"),
+            executionEnvironment: input?.trustedContext?.executionEnvironment ?? process.env,
+          },
+        }),
       supportCacheCommands,
       taskCommands,
       tidasWorkflowCommands,

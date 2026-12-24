@@ -11,14 +11,28 @@ import {
   readJsonLines,
   rel,
   repoRoot,
-  runFoundry,
+  runFoundry as runFoundryDefault,
   scopeBlockerCodes,
   targetUserId,
   writeJson,
   writeJsonLines,
 } from "../fixtures/foundry-core.ts";
 import { writeCompletedIdentityPreflightIndex } from "../fixtures/identity-fixtures.ts";
+import {
+  writeTypedV4DryRunFixture,
+  writeTypedV4RemoteVerifyFixture,
+} from "../fixtures/typed-v4-evidence.ts";
 import { processRowWithFlowRef } from "../fixtures/row-builders.ts";
+
+const runFoundry = (args: readonly string[], options?: Parameters<typeof runFoundryDefault>[1]) =>
+  runFoundryDefault(args, {
+    ...options,
+    env: {
+      FOUNDRY_VERIFIED_PROJECT_REF: "fixture",
+      TIANGONG_LCA_API_BASE_URL: "https://fixture.supabase.co",
+      ...(options?.env ?? {}),
+    },
+  });
 
 function createWrappedProcessClosureFixture(root: string) {
   const processId = "cccccccc-dddd-4eee-8fff-000000000011";
@@ -134,49 +148,33 @@ function createWrappedProcessClosureFixture(root: string) {
     rows_file: rel(rowsFile),
     cleaned_rows_file: rel(rowsFile),
   });
-  const progressJsonl = path.join(root, "dry-run", "progress.jsonl");
-  const failuresJsonl = path.join(root, "dry-run", "failures.jsonl");
-  writeJsonLines(progressJsonl, [
-    { id: processId, version: "00.00.001", status: "prepared", operation: "would_insert" },
-  ]);
-  writeJsonLines(failuresJsonl, []);
-  const dryRunReport = path.join(root, "dry-run", "summary.json");
-  writeJson(dryRunReport, {
-    status: "completed",
-    mode: "dry-run",
-    commit: false,
-    input_path: rel(rowsFile),
-    files: { progress_jsonl: rel(progressJsonl), failures_jsonl: rel(failuresJsonl) },
+  const { dryRunReport } = writeTypedV4DryRunFixture({
+    outDir: path.join(root, "dry-run"),
+    rowsFile,
+    datasetType: "process",
   });
   const runManifest = (name: string, provenVersion: string | null) => {
-    const remoteChecks = path.join(root, name, "checks.jsonl");
-    writeJsonLines(
-      remoteChecks,
-      provenVersion === null
-        ? []
-        : [
-            {
-              row_index: 0,
-              role: "reference",
-              table: "flows",
-              type: "flow data set",
-              id: flowId,
-              version: provenVersion,
-              path: "/processDataSet/exchanges/exchange/0/referenceToFlowDataSet",
-              status: "ok",
-              latest_version: provenVersion,
-            },
-          ],
-    );
-    const remoteVerifyReport = path.join(root, name, "remote-verification-report.json");
-    writeJson(remoteVerifyReport, {
-      schema_version: 1,
-      status: "passed_remote_verification",
-      root_policy: "candidate",
-      input_path: rel(rowsFile),
-      counts: { rows: 1, references: 1, checked: provenVersion === null ? 0 : 1, blockers: 0 },
-      blockers: [],
-      files: { checks: rel(remoteChecks) },
+    const { remoteVerifyReport } = writeTypedV4RemoteVerifyFixture({
+      outDir: path.join(root, name),
+      rowsFile,
+      datasetType: "process",
+      targetUserId,
+      referenceChecks:
+        provenVersion === null
+          ? []
+          : [
+              {
+                row_index: 0,
+                role: "reference",
+                table: "flows",
+                type: "flow data set",
+                id: flowId,
+                version: provenVersion,
+                path: "/processDataSet/exchanges/exchange/0/referenceToFlowDataSet",
+                status: "ok",
+                latest_version: provenVersion,
+              },
+            ],
     });
     return runFoundry([
       "dataset-mutation-manifest",
@@ -328,27 +326,10 @@ test("mutation manifest blocks process writes when referenced datasets are not p
     rows_file: rel(rowsFile),
     cleaned_rows_file: rel(rowsFile),
   });
-  const progressJsonl = path.join(referenceClosureFixtureRoot, "dry-run", "progress.jsonl");
-  const failuresJsonl = path.join(referenceClosureFixtureRoot, "dry-run", "failures.jsonl");
-  writeJsonLines(progressJsonl, [
-    {
-      id: processId,
-      version: "00.00.001",
-      status: "prepared",
-      operation: "would_insert",
-    },
-  ]);
-  writeJsonLines(failuresJsonl, []);
-  const dryRunReport = path.join(referenceClosureFixtureRoot, "dry-run", "summary.json");
-  writeJson(dryRunReport, {
-    status: "completed",
-    mode: "dry-run",
-    commit: false,
-    input_path: rel(rowsFile),
-    files: {
-      progress_jsonl: rel(progressJsonl),
-      failures_jsonl: rel(failuresJsonl),
-    },
+  const { dryRunReport } = writeTypedV4DryRunFixture({
+    outDir: path.join(referenceClosureFixtureRoot, "dry-run"),
+    rowsFile,
+    datasetType: "process",
   });
 
   try {
@@ -378,40 +359,24 @@ test("mutation manifest blocks process writes when referenced datasets are not p
     assert.ok(scopeBlockerCodes(missingProof.json).has("reference_closure_remote_verify_required"));
     assert.ok(itemBlockerCodes(missingProof.json).has("reference_closure_remote_verify_required"));
 
-    const remoteChecks = path.join(referenceClosureFixtureRoot, "remote-verify", "checks.jsonl");
-    writeJsonLines(remoteChecks, [
-      {
-        row_index: 0,
-        role: "reference",
-        table: "flows",
-        type: "flow data set",
-        id: flowId,
-        version: "00.00.001",
-        path: "/processDataSet/exchanges/exchange/0/referenceToFlowDataSet",
-        status: "ok",
-        latest_version: "00.00.001",
-      },
-    ]);
-    const remoteVerifyReport = path.join(
-      referenceClosureFixtureRoot,
-      "remote-verify",
-      "remote-verification-report.json",
-    );
-    writeJson(remoteVerifyReport, {
-      schema_version: 1,
-      status: "passed_remote_verification",
-      root_policy: "candidate",
-      input_path: rel(rowsFile),
-      counts: {
-        rows: 1,
-        references: 1,
-        checked: 1,
-        blockers: 0,
-      },
-      blockers: [],
-      files: {
-        checks: rel(remoteChecks),
-      },
+    const { remoteVerifyReport } = writeTypedV4RemoteVerifyFixture({
+      outDir: path.join(referenceClosureFixtureRoot, "remote-verify"),
+      rowsFile,
+      datasetType: "process",
+      targetUserId,
+      referenceChecks: [
+        {
+          row_index: 0,
+          role: "reference",
+          table: "flows",
+          type: "flow data set",
+          id: flowId,
+          version: "00.00.001",
+          path: "/processDataSet/exchanges/exchange/0/referenceToFlowDataSet",
+          status: "ok",
+          latest_version: "00.00.001",
+        },
+      ],
     });
     const proven = runFoundry([
       "dataset-mutation-manifest",
@@ -590,39 +555,10 @@ test("mutation manifest blocks process writes when referenced datasets are not p
       rows_file: rel(rewrittenRowsFile),
       cleaned_rows_file: rel(rewrittenRowsFile),
     });
-    const rewrittenProgressJsonl = path.join(
-      referenceClosureFixtureRoot,
-      "rewritten-dry-run",
-      "progress.jsonl",
-    );
-    const rewrittenFailuresJsonl = path.join(
-      referenceClosureFixtureRoot,
-      "rewritten-dry-run",
-      "failures.jsonl",
-    );
-    writeJsonLines(rewrittenProgressJsonl, [
-      {
-        id: processId,
-        version: "00.00.001",
-        status: "prepared",
-        operation: "would_insert",
-      },
-    ]);
-    writeJsonLines(rewrittenFailuresJsonl, []);
-    const rewrittenDryRunReport = path.join(
-      referenceClosureFixtureRoot,
-      "rewritten-dry-run",
-      "summary.json",
-    );
-    writeJson(rewrittenDryRunReport, {
-      status: "completed",
-      mode: "dry-run",
-      commit: false,
-      input_path: rel(rewrittenRowsFile),
-      files: {
-        progress_jsonl: rel(rewrittenProgressJsonl),
-        failures_jsonl: rel(rewrittenFailuresJsonl),
-      },
+    const { dryRunReport: rewrittenDryRunReport } = writeTypedV4DryRunFixture({
+      outDir: path.join(referenceClosureFixtureRoot, "rewritten-dry-run"),
+      rowsFile: rewrittenRowsFile,
+      datasetType: "process",
     });
     const provenByIdentityRewrite = runFoundry([
       "dataset-mutation-manifest",
@@ -758,37 +694,10 @@ test("mutation manifest accepts mixed support rows with internal reference closu
     rows_file: rel(rowsFile),
     cleaned_rows_file: rel(rowsFile),
   });
-  const progressJsonl = path.join(supportManifestFixtureRoot, "dry-run", "progress.jsonl");
-  const failuresJsonl = path.join(supportManifestFixtureRoot, "dry-run", "failures.jsonl");
-  writeJsonLines(progressJsonl, [
-    {
-      id: contactId,
-      version: "00.00.001",
-      type: "contact",
-      table: "contacts",
-      status: "prepared",
-      operation: "would_sync",
-    },
-    {
-      id: sourceId,
-      version: "00.00.001",
-      type: "source",
-      table: "sources",
-      status: "prepared",
-      operation: "would_sync",
-    },
-  ]);
-  writeJsonLines(failuresJsonl, []);
-  const dryRunReport = path.join(supportManifestFixtureRoot, "dry-run", "summary.json");
-  writeJson(dryRunReport, {
-    status: "completed",
-    mode: "dry_run",
-    commit: false,
-    input_path: rel(rowsFile),
-    files: {
-      progress_jsonl: rel(progressJsonl),
-      failures_jsonl: rel(failuresJsonl),
-    },
+  const { dryRunReport } = writeTypedV4DryRunFixture({
+    outDir: path.join(supportManifestFixtureRoot, "dry-run"),
+    rowsFile,
+    datasetType: "support",
   });
 
   try {
@@ -814,9 +723,9 @@ test("mutation manifest accepts mixed support rows with internal reference closu
     assert.equal(result.code, 0);
     assert.equal(result.json.status, "ready_for_remote_write");
     assert.equal(result.json.counts.write_candidates, 2);
-    assert.equal(result.json.items[0].operation, "would_sync");
+    assert.equal(result.json.items[0].operation, "save_draft_prepared");
     assert.equal(result.json.items[0].dry_run_status, "success");
-    assert.equal(result.json.items[1].operation, "would_sync");
+    assert.equal(result.json.items[1].operation, "save_draft_prepared");
     assert.equal(result.json.items[1].dry_run_status, "success");
     assert.equal(scopeBlockerCodes(result.json).has("curation_gate_report_required"), false);
     assert.equal(
@@ -824,40 +733,13 @@ test("mutation manifest accepts mixed support rows with internal reference closu
       false,
     );
 
-    const remoteVerifyReport = path.join(
-      supportManifestFixtureRoot,
-      "remote-verify",
-      "remote-verification-report.json",
-    );
-    writeJson(remoteVerifyReport, {
-      schema_version: 1,
-      status: "blocked_remote_verification",
-      root_policy: "candidate",
-      input_path: rel(rowsFile),
-      counts: {
-        rows: 2,
-        references: 2,
-        checked: 2,
-        blockers: 2,
-      },
-      blockers: [
-        {
-          code: "missing_dataset",
-          role: "reference",
-          table: "sources",
-          id: sourceId,
-          version: "00.00.001",
-          path: "/contactDataSet/administrativeInformation/dataEntryBy/common:referenceToDataSetFormat",
-        },
-        {
-          code: "missing_dataset",
-          role: "reference",
-          table: "contacts",
-          id: contactId,
-          version: "00.00.001",
-          path: "/sourceDataSet/administrativeInformation/publicationAndOwnership/common:referenceToOwnershipOfDataSet",
-        },
-      ],
+    const { remoteVerifyReport } = writeTypedV4RemoteVerifyFixture({
+      outDir: path.join(supportManifestFixtureRoot, "remote-verify"),
+      rowsFile,
+      datasetType: "support",
+      targetUserId,
+      referenceChecks: [],
+      blockers: [],
     });
     const withInternalRemoteBlockers = runFoundry([
       "dataset-mutation-manifest",
@@ -942,49 +824,10 @@ test("mutation manifest accepts mixed support rows with internal reference closu
       rows_file: rel(badSourceRowsFile),
       cleaned_rows_file: rel(badSourceRowsFile),
     });
-    const badProgressJsonl = path.join(
-      supportManifestFixtureRoot,
-      "bad-source-dry-run",
-      "progress.jsonl",
-    );
-    const badFailuresJsonl = path.join(
-      supportManifestFixtureRoot,
-      "bad-source-dry-run",
-      "failures.jsonl",
-    );
-    writeJsonLines(badProgressJsonl, [
-      {
-        id: contactId,
-        version: "00.00.001",
-        type: "contact",
-        table: "contacts",
-        status: "prepared",
-        operation: "would_sync",
-      },
-      {
-        id: sourceId,
-        version: "00.00.001",
-        type: "source",
-        table: "sources",
-        status: "prepared",
-        operation: "would_sync",
-      },
-    ]);
-    writeJsonLines(badFailuresJsonl, []);
-    const badDryRunReport = path.join(
-      supportManifestFixtureRoot,
-      "bad-source-dry-run",
-      "summary.json",
-    );
-    writeJson(badDryRunReport, {
-      status: "completed",
-      mode: "dry_run",
-      commit: false,
-      input_path: rel(badSourceRowsFile),
-      files: {
-        progress_jsonl: rel(badProgressJsonl),
-        failures_jsonl: rel(badFailuresJsonl),
-      },
+    const { dryRunReport: badDryRunReport } = writeTypedV4DryRunFixture({
+      outDir: path.join(supportManifestFixtureRoot, "bad-source-dry-run"),
+      rowsFile: badSourceRowsFile,
+      datasetType: "support",
     });
     const badSourceManifest = runFoundry([
       "dataset-mutation-manifest",
@@ -1084,29 +927,10 @@ test("mutation manifest accepts public canonical source-reference rewrite as ref
     rows_file: rel(rowsFile),
     cleaned_rows_file: rel(rowsFile),
   });
-  const progressJsonl = path.join(root, "dry-run", "progress.jsonl");
-  const failuresJsonl = path.join(root, "dry-run", "failures.jsonl");
-  writeJsonLines(progressJsonl, [
-    {
-      id: contactId,
-      version: "00.00.001",
-      type: "contact",
-      table: "contacts",
-      status: "prepared",
-      operation: "would_sync",
-    },
-  ]);
-  writeJsonLines(failuresJsonl, []);
-  const dryRunReport = path.join(root, "dry-run", "summary.json");
-  writeJson(dryRunReport, {
-    status: "completed",
-    mode: "dry_run",
-    commit: false,
-    input_path: rel(rowsFile),
-    files: {
-      progress_jsonl: rel(progressJsonl),
-      failures_jsonl: rel(failuresJsonl),
-    },
+  const { dryRunReport } = writeTypedV4DryRunFixture({
+    outDir: path.join(root, "dry-run"),
+    rowsFile,
+    datasetType: "support",
   });
 
   try {
@@ -1274,37 +1098,10 @@ test("BAFU support manifest accepts source-contact rewrite as deterministic sema
     rows_file: rel(rewrittenRowsFile),
     cleaned_rows_file: rel(finalRowsFile),
   });
-  const progressJsonl = path.join(root, "dry-run", "progress.jsonl");
-  const failuresJsonl = path.join(root, "dry-run", "failures.jsonl");
-  writeJsonLines(progressJsonl, [
-    {
-      id: contactId,
-      version: "00.00.001",
-      type: "contact",
-      table: "contacts",
-      status: "prepared",
-      operation: "would_sync",
-    },
-    {
-      id: sourceId,
-      version: "00.00.001",
-      type: "source",
-      table: "sources",
-      status: "prepared",
-      operation: "would_sync",
-    },
-  ]);
-  writeJsonLines(failuresJsonl, []);
-  const dryRunReport = path.join(root, "dry-run", "summary.json");
-  writeJson(dryRunReport, {
-    status: "completed",
-    mode: "dry_run",
-    commit: false,
-    input_path: rel(finalRowsFile),
-    files: {
-      progress_jsonl: rel(progressJsonl),
-      failures_jsonl: rel(failuresJsonl),
-    },
+  const { dryRunReport } = writeTypedV4DryRunFixture({
+    outDir: path.join(root, "dry-run"),
+    rowsFile: finalRowsFile,
+    datasetType: "support",
   });
 
   try {

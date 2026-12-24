@@ -23,11 +23,29 @@ export function assertReceiptBoundHandoffAccount(
 ): void {
   const verifiedProjectRef = String(env.FOUNDRY_VERIFIED_PROJECT_REF ?? "").trim();
   const verifiedUserId = String(env.FOUNDRY_VERIFIED_USER_ID ?? "").trim();
+  const envTargetUserId = String(env.FOUNDRY_TARGET_USER_ID ?? "").trim();
   const environmentMode = String(env.FOUNDRY_ACCOUNT_MODE ?? "").trim();
   const planProjectRef = String(handoffPlan.verified_project_ref ?? "").trim();
   const planUserId = String(handoffPlan.verified_user_id ?? "").trim();
   const targetUserId = String(handoffPlan.target_user_id ?? "").trim();
+  const guard =
+    handoffPlan.account_write_guard &&
+    typeof handoffPlan.account_write_guard === "object" &&
+    !Array.isArray(handoffPlan.account_write_guard)
+      ? (handoffPlan.account_write_guard as Record<string, unknown>)
+      : null;
+  const guardTargetUserId = String(guard?.target_user_id ?? "").trim();
   const planMode = String(handoffPlan.account_mode ?? "ordinary").trim();
+  const allUsers = [
+    verifiedUserId,
+    envTargetUserId,
+    planUserId,
+    targetUserId,
+    guardTargetUserId,
+  ].filter(Boolean);
+  if (new Set(allUsers).size > 1) {
+    throw new Error("Handoff account evidence contains conflicting user identities.");
+  }
   const planBound = Boolean(planProjectRef || planUserId || planMode === "production-test");
   const environmentBound = Boolean(verifiedProjectRef || verifiedUserId || environmentMode);
   if (!planBound && !environmentBound) return;
@@ -38,6 +56,7 @@ export function assertReceiptBoundHandoffAccount(
     planProjectRef !== verifiedProjectRef ||
     planUserId !== verifiedUserId ||
     targetUserId !== verifiedUserId ||
+    (guardTargetUserId && guardTargetUserId !== verifiedUserId) ||
     planMode !== environmentMode
   ) {
     throw new Error("Handoff account evidence does not match the receipt-bound session.");

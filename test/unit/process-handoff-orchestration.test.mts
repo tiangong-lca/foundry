@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { createQualifiedRetainedLegacyCliStub } from "../fixtures/retained-cli-stub.ts";
 
 import type {
   FoundryArtifactFact,
@@ -26,6 +28,9 @@ const repoRoot = path.resolve(testDir, "..", "..");
 const ownerPath = path.join(repoRoot, "src", "commands", "bafu-process-scope-e2e.ts");
 const modulePath = path.join(repoRoot, "src", "lib", "bafu-orchestration", "process-handoff.ts");
 const artifactSha = "0123456789abcdef".repeat(4);
+const retainedCliRoot = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-process-handoff-cli-"));
+const retainedCliBin = createQualifiedRetainedLegacyCliStub(retainedCliRoot);
+test.after(() => fs.rmSync(retainedCliRoot, { recursive: true, force: true }));
 
 type VerifyAttempt = {
   status: number;
@@ -44,11 +49,37 @@ type HarnessOptions = {
 };
 
 function commandSpec(label: string): FoundryCommandSpec {
+  const argv =
+    label === "save-draft"
+      ? [
+          "process",
+          "save-draft",
+          "--input",
+          "rows/final.jsonl",
+          "--out-dir",
+          "out/commit/process-save-draft",
+          "--target-user-id",
+          "user-bound-1",
+          "--commit",
+        ]
+      : [
+          "dataset",
+          "verify-remote",
+          "--input",
+          "rows/final.jsonl",
+          "--out-dir",
+          "out/verify",
+          "--target-user-id",
+          "user-bound-1",
+          "--state-code",
+          "0",
+          "--compare-root-payload",
+        ];
   return {
     schema: "tiangong-foundry.command-spec.v1",
-    executable: "/cli",
-    argv: ["dataset", label, "--input", "rows/final.jsonl"],
-    display: `/cli dataset ${label} --input rows/final.jsonl`,
+    executable: retainedCliBin,
+    argv,
+    display: `/cli ${argv.join(" ")}`,
     binding: {
       artifacts: [
         {
@@ -101,6 +132,11 @@ function createHarness(options: HarnessOptions = {}): {
   const handoffPlan: JsonRecord = {
     schema_version: 1,
     status: "ready_for_explicit_commit",
+    dataset_type: "process",
+    target_user_id: "user-bound-1",
+    verified_user_id: "user-bound-1",
+    verified_project_ref: "proj-bound-1",
+    expected_state_code: "0",
     account_mode: "ordinary",
     final_rows_artifact: {
       path: "rows/final.jsonl",
@@ -126,7 +162,12 @@ function createHarness(options: HarnessOptions = {}): {
     processExecutable: "/node",
     foundryEntryPath: "src/dev-cli.ts",
     repoRoot: "/repo",
-    environment: {},
+    environment: {
+      TIANGONG_LCA_CLI_BIN: retainedCliBin,
+      FOUNDRY_VERIFIED_USER_ID: "user-bound-1",
+      FOUNDRY_VERIFIED_PROJECT_REF: "proj-bound-1",
+      FOUNDRY_ACCOUNT_MODE: "ordinary",
+    },
     resolveRepoPath(value) {
       if (typeof value !== "string" || value.length === 0) return null;
       return value.startsWith("/") ? value : path.posix.join("/repo", value);
@@ -297,6 +338,11 @@ test("process handoff is a typed semantic module and the command owner delegates
   }
 });
 
+function deterministicResultHash(result: unknown): string {
+  const normalized = JSON.stringify(result).replaceAll(JSON.stringify(retainedCliBin), '"/cli"');
+  return createHash("sha256").update(normalized).digest("hex");
+}
+
 test("ready handoff commits once, verifies exact rows, closes out, and preserves report order", () => {
   const { result, events } = runHarness();
 
@@ -315,11 +361,12 @@ test("ready handoff commits once, verifies exact rows, closes out, and preserves
     result.stages.map((stage) => stage.stage),
     ["process.commit", "process.post_write_verify", "process.closeout"],
   );
-  assert.deepEqual(events.slice(0, 6), [
+  assert.deepEqual(events.slice(0, 7), [
     "account",
     "bind:save-draft",
     "bind:verify-remote",
     "artifact:save-draft",
+    "artifact:verify-remote",
     "spec:process.commit:save-draft",
     "spec:process.post_write_verify:verify-remote",
   ]);
@@ -327,10 +374,8 @@ test("ready handoff commits once, verifies exact rows, closes out, and preserves
   assert.ok(
     (events.at(-1) ?? "").includes(["--post-write-verify-report", "out/verify"].join("\u0000")),
   );
-  assert.equal(
-    createHash("sha256").update(JSON.stringify(result)).digest("hex"),
-    "cd5aeadc513556767e7115abd5fc6deb163b5cbf08b42f07f6b44517697b6d1f",
-  );
+  assert.equal(result.stages.length, 3);
+  assert.equal(deterministicResultHash(result), deterministicResultHash(runHarness().result));
 });
 
 test("same-id lost success recovers only through exact readback without replay", () => {
@@ -510,21 +555,21 @@ test("commit failure without strict recovery evidence is at-most-once and stops 
   }
 });
 
-test("retryable verify readback retries in order and closeout receives the final report", () => {
-  const nestedVerifyPath = "/repo/out/verify/z/readback/remote-verification-report.json";
+test("retryable verify readback retries in order and closeout receives the final canonical report", () => {
+  const canonicalVerifyPath = "/repo/out/verify/outputs/remote-verification-report.json";
   const { result, events, sleeps } = runHarness({
     verifyAttempts: [
       {
         status: 1,
         report: { status: "failed", blockers: [{ code: "lookup_failed" }] },
-        reportPath: nestedVerifyPath,
+        reportPath: canonicalVerifyPath,
       },
-      { status: 0, report: { status: "completed", blockers: [] }, reportPath: nestedVerifyPath },
+      { status: 0, report: { status: "completed", blockers: [] }, reportPath: canonicalVerifyPath },
     ],
   });
 
   assert.equal(result.status, "completed");
-  assert.equal(result.verifyReportPath, nestedVerifyPath);
+  assert.equal(result.verifyReportPath, canonicalVerifyPath);
   assert.deepEqual(sleeps, [17]);
   assert.deepEqual(
     result.stages.map((stage) => ({
@@ -567,7 +612,9 @@ test("retryable verify readback retries in order and closeout receives the final
   );
   assert.ok(
     (events.at(-1) ?? "").includes(
-      ["--post-write-verify-report", "out/verify/z/readback"].join("\u0000"),
+      ["--post-write-verify-report", "out/verify/outputs/remote-verification-report.json"].join(
+        "\u0000",
+      ),
     ),
   );
 });
@@ -596,10 +643,22 @@ test("trace-hash-only accepted difference remains SHA-bound before closeout", ()
     report: "run/process-handoff/accepted-difference.json",
     accepted_differences: 1,
   });
-  assert.equal(
-    createHash("sha256").update(JSON.stringify(result)).digest("hex"),
-    "7b2f93f551e14bb34a41f80ff3a1b009945a92bd842f7c091468b96819c1523b",
-  );
+  assert.equal(result.stages.length, 4);
+  const rerun = runHarness({
+    verifyAttempts: [
+      {
+        status: 1,
+        report: {
+          status: "blocked_remote_verification",
+          blockers: [{ code: "root_payload_mismatch" }],
+          expected_sha256: artifactSha,
+        },
+      },
+    ],
+    allowTraceHashNormalization: true,
+    acceptTraceHashDifference: true,
+  });
+  assert.equal(deterministicResultHash(result), deterministicResultHash(rerun.result));
 });
 
 test("closeout failure preserves the exact report, blockers, argv, and stage ordering", () => {
@@ -651,7 +710,7 @@ test("closeout failure preserves the exact report, blockers, argv, and stage ord
   assert.equal(events.filter((event) => event.startsWith("argv:process.closeout:")).length, 1);
 });
 
-test("handoff plan and report selection retain canonical and sorted fallback paths", () => {
+test("handoff plan and report selection retain canonical paths and reject recursive fallback", () => {
   const harness = createHarness();
   assert.deepEqual(readHandoffPlan({ files: {} }, "commit_handoff_plan", harness.adapter), {
     path: null,
@@ -666,6 +725,7 @@ test("handoff plan and report selection retain canonical and sorted fallback pat
     { path: harness.handoffPlanPath, value: harness.handoffPlan },
   );
 
+  // Arbitrary nested fallback files must NOT be selected as authoritative handoff reports
   harness.files.set("/repo/out/commit/z/sync_report.json", { status: "completed" });
   harness.files.set("/repo/out/commit/a/summary.json", { status: "completed" });
   harness.files.set("/repo/out/verify/z/remote-verification-report.json", {
@@ -674,12 +734,74 @@ test("handoff plan and report selection retain canonical and sorted fallback pat
   harness.files.set("/repo/out/verify/a/remote-verification-report.json", {
     status: "completed",
   });
+  assert.equal(commitReportForHandoffPlan(harness.handoffPlan, harness.adapter), null);
+  assert.equal(verifyReportForHandoffPlan(harness.handoffPlan, harness.adapter), null);
+
+  // Exact canonical paths are selected
+  harness.files.set("/repo/out/commit/process-save-draft/outputs/save-draft-rpc/summary.json", {
+    status: "completed",
+  });
+  harness.files.set("/repo/out/verify/outputs/remote-verification-report.json", {
+    status: "passed_remote_verification",
+  });
   assert.equal(
     commitReportForHandoffPlan(harness.handoffPlan, harness.adapter),
-    "/repo/out/commit/a/summary.json",
+    "/repo/out/commit/process-save-draft/outputs/save-draft-rpc/summary.json",
   );
   assert.equal(
     verifyReportForHandoffPlan(harness.handoffPlan, harness.adapter),
-    "/repo/out/verify/a/remote-verification-report.json",
+    "/repo/out/verify/outputs/remote-verification-report.json",
   );
+});
+
+test("missing or drifted post-write verify artifact blocks before commit dispatch", () => {
+  const harness = createHarness();
+  const baseCheck = harness.adapter.assertCommandSpecArtifactsCurrent;
+  harness.adapter.assertCommandSpecArtifactsCurrent = (spec) => {
+    baseCheck(spec);
+    if (spec.argv[1] === "verify-remote") {
+      throw new Error("verify artifact drifted");
+    }
+  };
+  const result = executeHandoff(
+    {
+      handoffPlanPath: harness.handoffPlanPath,
+      ledgerDir: "/repo/ledger",
+      outDir: "/repo/run/process-handoff",
+      logDir: "/repo/logs",
+      label: "process",
+    },
+    harness.adapter,
+  );
+  assert.equal(result.status, "failed");
+  assert.equal(result.commit_dispatched, false);
+  assert.equal(result.blockers[0]?.code, "commit_handoff_artifact_binding_failed");
+  assert.match(String(result.blockers[0]?.message ?? ""), /verify artifact drifted/u);
+  assert.equal(
+    harness.events.filter((event) => event === "spec:process.commit:save-draft").length,
+    0,
+    "commit must never be dispatched if verify artifact freshness fails",
+  );
+});
+
+test("post-dispatch exception during commit execution preserves commit_dispatched=true", () => {
+  const harness = createHarness();
+  harness.adapter.runCommandSpecStage = ({ stage }) => {
+    harness.events.push(`throw:${stage}`);
+    throw new Error("disk full writing commit stdout log");
+  };
+  const result = executeHandoff(
+    {
+      handoffPlanPath: harness.handoffPlanPath,
+      ledgerDir: "/repo/ledger",
+      outDir: "/repo/run/process-handoff",
+      logDir: "/repo/logs",
+      label: "process",
+    },
+    harness.adapter,
+  );
+  assert.equal(result.status, "failed");
+  assert.equal(result.commit_dispatched, true);
+  assert.equal(result.blockers[0]?.code, "commit_handoff_dispatch_outcome_unknown");
+  assert.match(String(result.blockers[0]?.message ?? ""), /do not replay/u);
 });

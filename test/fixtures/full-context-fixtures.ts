@@ -55,10 +55,24 @@ export function createFixture() {
   };
 
   const checksFile = path.join(fixtureRoot, "remote-verification.jsonl");
+  const fixtureOrigin = "https://fixture.supabase.co";
   writeText(
     checksFile,
     [0, 1]
-      .map((rowIndex) =>
+      .flatMap((rowIndex) => [
+        JSON.stringify({
+          role: "root",
+          table: "processes",
+          id: `p${rowIndex + 1}`,
+          version: "00.00.001",
+          path: "/processDataSet",
+          status: "ok",
+          exact_version: "00.00.001",
+          latest_version: "00.00.001",
+          remote_user_id: targetUserId,
+          remote_state_code: 0,
+          row_index: rowIndex,
+        }),
         JSON.stringify({
           role: "root",
           table: "processes",
@@ -66,13 +80,14 @@ export function createFixture() {
           version: "00.00.001",
           path: `processes/${rowIndex}#readback`,
           status: "ok",
+          exact_version: "00.00.001",
           local_payload_sha256: canonicalPayloadSha256(rows[rowIndex]),
           remote_payload_sha256: canonicalPayloadSha256(rows[rowIndex]),
           remote_user_id: targetUserId,
           remote_state_code: 0,
           row_index: rowIndex,
         }),
-      )
+      ])
       .join("\n") + "\n",
   );
 
@@ -91,10 +106,18 @@ export function createFixture() {
 
   const verifyReport = path.join(fixtureRoot, "remote-verification-report.json");
   writeJson(verifyReport, {
+    schema: "tiangong-foundry.typed-cli-v4-remote-verify.v1",
     status: "passed_remote_verification",
+    environment: fixtureOrigin,
+    target_user_id: targetUserId,
+    state_code: 0,
+    compare_root_payload: true,
     input_path: rel(rowsFile),
+    input_sha256: finalRowsArtifact.sha256,
     blockers: [],
     counts: {
+      rows: 2,
+      checked: 4,
       blockers: 0,
       root_readback_checks: 2,
       root_payload_mismatches: 0,
@@ -109,6 +132,7 @@ export function createFixture() {
     status: "ready_for_remote_write",
     dataset_type: "process",
     profile: "bafu",
+    final_rows_artifact: finalRowsArtifact,
     files: {
       final_rows: rel(rowsFile),
     },
@@ -123,6 +147,7 @@ export function createFixture() {
     dataset_type: "process",
     profile: "bafu",
     rows_file: rel(rowsFile),
+    final_rows_artifact: finalRowsArtifact,
     target_user_id: targetUserId,
     counts: {
       blockers: 0,
@@ -202,6 +227,7 @@ export function createFixture() {
     dataset_type: "process",
     profile: "bafu",
     rows_file: rel(rowsFile),
+    final_rows_artifact: finalRowsArtifact,
     target_user_id: targetUserId,
     evidence: {
       full_context_ai_completion_required: true,

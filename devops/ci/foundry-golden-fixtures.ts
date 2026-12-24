@@ -234,7 +234,13 @@ export function prepareGoldenFixtures(fixtureRoot: string): FixturePaths {
 }
 
 export function writeGoldenStubCliScript(tempRoot: string): string {
-  const cliPath = path.join(tempRoot, "stub-tiangong-lca.mjs");
+  const cliDir = path.join(tempRoot, "golden-legacy-cli");
+  mkdirSync(cliDir, { recursive: true });
+  writeFileSync(
+    path.join(cliDir, "package.json"),
+    `${JSON.stringify({ name: "@tiangong-lca/cli", version: "0.1.28", bin: { "tiangong-lca": "./stub-tiangong-lca.mjs" } }, null, 2)}\n`,
+  );
+  const cliPath = path.join(cliDir, "stub-tiangong-lca.mjs");
   writeFileSync(
     cliPath,
     `#!/usr/bin/env node

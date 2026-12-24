@@ -1,5 +1,9 @@
 import path from "node:path";
 import { createFileArtifactFact, type FoundryArtifactFact } from "../foundry-command-spec.ts";
+import {
+  strictNonNegativeInt,
+  unwrapStrictDatasetRow,
+} from "../import-curation/internal/workflow-evidence-primitives.ts";
 import { normalizeAllowedTraceHashDifference } from "../remote-verification-accepted-diff.ts";
 import { canonicalPayloadSha256, validateUniqueRootReadbacks } from "../post-write-root-proof.ts";
 import type { IntendedRoot, RootReadbackCheck } from "../post-write-root-proof.ts";
@@ -24,8 +28,6 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
     executionEnvironment = process.env,
     asText,
     countRowsFile,
-    datasetIdentity,
-    ensureArray,
     fileExists,
     fullContextProofCheck,
     readJsonArtifactOption,
@@ -41,6 +43,8 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
   } = deps;
   const {
     validateCommitReportForCloseout,
+    validateCloseoutVerifyHeader,
+    validateCloseoutVerifyChecks,
     validateTraceQueuesForCloseout,
     buildPostWriteCloseoutReportPayload,
   } = createPostWriteCloseoutValidators(deps);
@@ -50,10 +54,12 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
     handoffPlan,
     verifyReportPath,
     finalRowsFile,
+    finalRowsSha256,
     expectedRows,
     targetUserId,
     expectedStateCode,
     intendedRoots,
+    intendedPayloads = [],
     allowTraceHashOnlyNormalization,
     blockers,
   }: {
@@ -61,10 +67,12 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
     handoffPlan?: ReportValue;
     verifyReportPath: string;
     finalRowsFile: string;
+    finalRowsSha256?: string | null;
     expectedRows: number;
     targetUserId: string;
     expectedStateCode: number | null;
     intendedRoots: IntendedRoot[];
+    intendedPayloads?: JsonRecord[];
     allowTraceHashOnlyNormalization: boolean;
     blockers: JsonRecord[];
   }): {
@@ -92,12 +100,24 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
       });
     }
     const inputPath = resolveRepoPath(reportInputPath(verifyReport));
-    const counts = verifyReport.counts ?? {};
-    const blockerCount = Number(
-      counts.blockers ?? (Array.isArray(verifyReport.blockers) ? verifyReport.blockers.length : 0),
-    );
-    const rootReadbackCount = Number(counts.root_readback_checks ?? 0);
-    const rootPayloadMismatches = Number(counts.root_payload_mismatches ?? -1);
+    const counts = isJsonRecord(verifyReport.counts) ? verifyReport.counts : null;
+    const rawBlockersValid =
+      verifyReport.blockers === undefined || Array.isArray(verifyReport.blockers);
+    const blockerArrayLen = Array.isArray(verifyReport.blockers) ? verifyReport.blockers.length : 0;
+    const blockerCount =
+      counts && counts.blockers !== undefined
+        ? strictNonNegativeInt(counts.blockers)
+        : rawBlockersValid
+          ? blockerArrayLen
+          : null;
+    const rootReadbackCount =
+      counts && counts.root_readback_checks !== undefined
+        ? strictNonNegativeInt(counts.root_readback_checks)
+        : null;
+    const rootPayloadMismatches =
+      counts && counts.root_payload_mismatches !== undefined
+        ? strictNonNegativeInt(counts.root_payload_mismatches)
+        : null;
 
     if (!inputPath || !sameResolvedPath(inputPath, finalRowsFile)) {
       blockers.push({
@@ -115,35 +135,38 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
         post_write_verify_report: repoRelativePath(verifyReportPath),
       });
     }
-    if (
-      !Number.isFinite(blockerCount) ||
-      blockerCount !== 0 ||
-      ensureArray(verifyReport.blockers).length > 0
-    ) {
+    if (!rawBlockersValid || blockerCount !== 0 || blockerArrayLen > 0) {
       blockers.push({
         code: "post_write_verify_blockers_present",
-        message: `Post-write verification contains ${Number.isFinite(blockerCount) ? blockerCount : "unknown"} blockers.`,
+        message: `Post-write verification contains ${blockerCount ?? "invalid"} blockers.`,
         post_write_verify_report: repoRelativePath(verifyReportPath),
       });
     }
-    if (
-      !Number.isFinite(rootReadbackCount) ||
-      rootReadbackCount !== expectedRows ||
-      expectedRows <= 0
-    ) {
+    if (rootReadbackCount !== expectedRows || expectedRows <= 0) {
       blockers.push({
         code: "post_write_verify_root_readback_incomplete",
-        message: `Post-write verification has ${Number.isFinite(rootReadbackCount) ? rootReadbackCount : "unknown"} root readback checks; expected exactly ${expectedRows}.`,
+        message: `Post-write verification has ${rootReadbackCount ?? "invalid"} root readback checks; expected exactly ${expectedRows}.`,
         post_write_verify_report: repoRelativePath(verifyReportPath),
       });
     }
-    if (!Number.isFinite(rootPayloadMismatches) || rootPayloadMismatches !== 0) {
+    if (rootPayloadMismatches !== 0) {
       blockers.push({
         code: "post_write_verify_payload_mismatch",
-        message: `Post-write verification root payload mismatches: ${Number.isFinite(rootPayloadMismatches) ? rootPayloadMismatches : "missing"}.`,
+        message: `Post-write verification root payload mismatches: ${rootPayloadMismatches ?? "missing"}.`,
         post_write_verify_report: repoRelativePath(verifyReportPath),
       });
     }
+
+    const { isTypedVerify } = validateCloseoutVerifyHeader({
+      verifyReport,
+      handoffPlan,
+      verifyReportPath,
+      finalRowsSha256,
+      targetUserId,
+      expectedStateCode,
+      executionEnvironment,
+      blockers,
+    });
 
     const checksFile = resolveRepoPath(verifyReport.files?.checks);
     if (!checksFile || !fileExists(checksFile)) {
@@ -156,8 +179,41 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
       });
       return { checksFile: null, readbackChecks: [], uniqueReadbackCount: 0 };
     }
+    if (!sameResolvedPath(path.dirname(checksFile), path.dirname(verifyReportPath))) {
+      blockers.push({
+        code: "post_write_verify_checks_outside_report_dir",
+        message:
+          "Post-write verify checks file must reside in the same directory as the verify report.",
+        post_write_verify_report: repoRelativePath(verifyReportPath),
+        checks_file: repoRelativePath(checksFile),
+      });
+      return { checksFile: null, readbackChecks: [], uniqueReadbackCount: 0 };
+    }
 
     const checks = readJsonLines(checksFile) as RootReadbackCheck[];
+    if (
+      Array.isArray(verifyReport.checks) &&
+      JSON.stringify(verifyReport.checks) !== JSON.stringify(checks)
+    ) {
+      blockers.push({
+        code: "post_write_verify_checks_conflict",
+        message: "Inline verify report checks disagree with remote-verification.jsonl.",
+        checks_file: repoRelativePath(checksFile),
+      });
+    }
+    validateCloseoutVerifyChecks({
+      checks,
+      checksFile,
+      verifyReportPath,
+      counts,
+      expectedRows,
+      intendedRoots,
+      intendedPayloads,
+      targetUserId,
+      expectedStateCode,
+      isTypedVerify,
+      blockers,
+    });
     const readbackChecks = checks.filter(
       (check) => check?.role === "root" && String(check?.path ?? "").endsWith("#readback"),
     );
@@ -199,7 +255,11 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
           row_index: check.row_index ?? null,
         });
       }
-      if (expectedStateCode !== null && Number(check.remote_state_code) !== expectedStateCode) {
+      if (
+        expectedStateCode !== null &&
+        (typeof check.remote_state_code !== "number" ||
+          check.remote_state_code !== expectedStateCode)
+      ) {
         blockers.push({
           code: "post_write_verify_state_code_not_proven",
           message: `Readback state_code ${check.remote_state_code ?? "missing"} does not match ${expectedStateCode}.`,
@@ -336,7 +396,9 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
     const outDir = resolveRepoPath(
       options.outDir || path.join(path.dirname(handoffArtifact.path), "post-write-closeout"),
     )!;
-    const finalRowsFile = resolveRepoPath(options.rowsFile || handoffPlan.final_rows_file);
+    const handoffRowsFile = resolveRepoPath(handoffPlan.final_rows_file);
+    const optionRowsFile = options.rowsFile ? resolveRepoPath(options.rowsFile) : null;
+    const finalRowsFile = handoffRowsFile ?? optionRowsFile;
     const finalizeArtifact = readJsonArtifactOption(
       options.finalizeReport || handoffPlan.finalize_report,
     );
@@ -345,13 +407,42 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
     );
     const finalizeReport = finalizeArtifact?.value ?? null;
     const mutationManifest = mutationArtifact?.value ?? null;
-    const targetUserId = asText(options.targetUserId || handoffPlan.target_user_id);
-    const expectedStateCodeText = asText(options.stateCode ?? handoffPlan.expected_state_code);
+    const handoffVerifiedUserId = asText(handoffPlan.verified_user_id);
+    const handoffUserId = asText(handoffPlan.target_user_id);
+    const optionUserId = asText(options.targetUserId);
+    const envVerifiedUserId = asText(executionEnvironment.FOUNDRY_VERIFIED_USER_ID);
+    const envTargetUserId = asText(executionEnvironment.FOUNDRY_TARGET_USER_ID);
+    const handoffProjectRef = asText(handoffPlan.verified_project_ref);
+    const envProjectRef = asText(executionEnvironment.FOUNDRY_VERIFIED_PROJECT_REF);
+    const userSources = [
+      handoffVerifiedUserId,
+      handoffUserId,
+      optionUserId,
+      envVerifiedUserId,
+      envTargetUserId,
+    ].filter(Boolean);
+    const projectSources = [handoffProjectRef, envProjectRef].filter(Boolean);
+    const targetUserId = handoffUserId || optionUserId || handoffVerifiedUserId;
+    const handoffStateText = asText(handoffPlan.expected_state_code);
+    const optionStateText = asText(options.stateCode);
+    const expectedStateCodeText = handoffStateText || optionStateText;
     const expectedStateCode =
-      expectedStateCodeText === "" || Number.isNaN(Number(expectedStateCodeText))
+      expectedStateCodeText === "" || !/^\d+$/u.test(expectedStateCodeText)
         ? null
         : Number(expectedStateCodeText);
     const blockers: JsonRecord[] = [];
+    if (
+      (handoffRowsFile && optionRowsFile && !sameResolvedPath(handoffRowsFile, optionRowsFile)) ||
+      new Set(userSources).size > 1 ||
+      new Set(projectSources).size > 1 ||
+      (handoffStateText && optionStateText && handoffStateText !== optionStateText)
+    ) {
+      blockers.push({
+        code: "post_write_closeout_handoff_option_mismatch",
+        message:
+          "Caller closeout options or verified environment disagree with the authoritative handoff plan.",
+      });
+    }
     const handoffAccountMode = asText(handoffPlan.account_mode).toLowerCase() || "ordinary";
     const environmentAccountMode = asText(executionEnvironment.FOUNDRY_ACCOUNT_MODE).toLowerCase();
     if (environmentAccountMode && environmentAccountMode !== handoffAccountMode) {
@@ -393,6 +484,11 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
       blockers.push({
         code: "state_code_missing",
         message: "Post-write closeout requires expected_state_code from handoff or options.",
+      });
+    } else if (expectedStateCode !== 0) {
+      blockers.push({
+        code: "post_write_closeout_state_code_not_draft",
+        message: `Post-write closeout only accepts draft writes (expected_state_code=0); received ${expectedStateCode}.`,
       });
     }
     if (!finalizeArtifact) {
@@ -471,11 +567,21 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
     const expectedRows =
       finalRowsFile && fileExists(finalRowsFile) ? countRowsFile(finalRowsFile) : 0;
     const intendedRoots: IntendedRoot[] = [];
+    const intendedPayloads: JsonRecord[] = [];
     if (finalRowsFile && fileExists(finalRowsFile)) {
-      readRowsFile(finalRowsFile).forEach((row, rowIndex) => {
+      readRowsFile(finalRowsFile).forEach((rawRow, rowIndex) => {
+        const strict = unwrapStrictDatasetRow(rawRow, datasetType);
+        if (!strict.ok || !strict.id || !strict.version) {
+          blockers.push({
+            code: "intended_root_identity_missing",
+            message: `Final row ${rowIndex} lacks strict canonical embedded dataset identity.`,
+            row_index: rowIndex,
+          });
+          return;
+        }
+        const row = strict.payload;
         const rootType = rootTypeAndTable(row, datasetType);
-        const identity = datasetIdentity(row, rootType.type);
-        if (!rootType.table || !identity.id || !identity.version) {
+        if (!rootType.table) {
           blockers.push({
             code: "intended_root_identity_missing",
             message: `Final row ${rowIndex} does not expose one supported root identity.`,
@@ -484,11 +590,12 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
           return;
         }
         const acceptedNormalization = normalizeAllowedTraceHashDifference(row);
+        intendedPayloads.push(row);
         intendedRoots.push({
           rowIndex,
           table: rootType.table,
-          id: identity.id,
-          version: identity.version,
+          id: strict.id,
+          version: strict.version,
           payloadSha256: canonicalPayloadSha256(row),
           acceptedNormalizedPayloadSha256:
             acceptedNormalization.removed_paths.length > 0
@@ -511,28 +618,33 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
       readbackChecks: RootReadbackCheck[];
       uniqueReadbackCount: number;
     } = { checksFile: null, readbackChecks: [], uniqueReadbackCount: 0 };
+    let sameIdRecovery = false;
     if (finalRowsFile && fileExists(finalRowsFile)) {
-      validateCommitReportForCloseout({
+      sameIdRecovery = validateCommitReportForCloseout({
         commitReport: commitArtifact.value,
         commitReportPath: commitArtifact.path,
         datasetType,
         finalRowsFile,
+        finalRowsSha256: finalRowsArtifact?.sha256 ?? null,
         expectedRows,
+        intendedRoots,
         blockers,
         handoffPlan,
         targetUserId,
         expectedStateCode,
-      });
+      }).sameIdRecovery;
       rootProof = validatePostWriteVerifyForCloseout({
         verifyReport: verifyArtifact.value,
         handoffPlan,
         verifyReportPath: verifyArtifact.path,
         finalRowsFile,
+        finalRowsSha256: finalRowsArtifact?.sha256 ?? null,
         expectedRows,
         targetUserId,
         expectedStateCode,
         intendedRoots,
-        allowTraceHashOnlyNormalization: !productionTestAccount,
+        intendedPayloads,
+        allowTraceHashOnlyNormalization: !productionTestAccount && !sameIdRecovery,
         blockers,
       });
     }
@@ -562,7 +674,7 @@ export function createPostWriteCloseoutCommands(deps: PostWriteCloseoutFactoryDe
       finalRowsArtifact,
       targetUserId,
       expectedStateCode,
-      productionTestAccount,
+      productionTestAccount: productionTestAccount || sameIdRecovery,
       expectedRows,
       uniqueReadbackCount: rootProof.uniqueReadbackCount,
       traceQueues,

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createQualifiedRetainedLegacyCliStub } from "../fixtures/retained-cli-stub.ts";
 
 import type { FoundryCommandSpec } from "../../src/lib/foundry-command-spec.ts";
 import {
@@ -26,13 +29,69 @@ type HarnessOptions = {
 };
 
 const artifactSha = "0123456789abcdef".repeat(4);
+const retainedCliRoot = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-batch-handoff-cli-"));
+const retainedCliBin = createQualifiedRetainedLegacyCliStub(retainedCliRoot);
+test.after(() => fs.rmSync(retainedCliRoot, { recursive: true, force: true }));
 
-function commandSpec(label: string): FoundryCommandSpec {
+function commandSpec(label: string, commitRelPath?: string): FoundryCommandSpec {
+  const relCommit = commitRelPath ?? "process-save-draft/outputs/save-draft-rpc/summary.json";
+  const argv =
+    label === "save-draft"
+      ? relCommit.startsWith("flow-publish-version/")
+        ? [
+            "flow",
+            "publish-version",
+            "--input-file",
+            "rows/final.jsonl",
+            "--out-dir",
+            "out/commit/flow-publish-version",
+            "--target-user-id",
+            "user-bound-1",
+            "--commit",
+          ]
+        : relCommit.startsWith("support-save-draft/")
+          ? [
+              "dataset",
+              "save-draft",
+              "--type",
+              "auto",
+              "--input",
+              "rows/final.jsonl",
+              "--out-dir",
+              "out/commit/support-save-draft",
+              "--target-user-id",
+              "user-bound-1",
+              "--commit",
+            ]
+          : [
+              "process",
+              "save-draft",
+              "--input",
+              "rows/final.jsonl",
+              "--out-dir",
+              "out/commit/process-save-draft",
+              "--target-user-id",
+              "user-bound-1",
+              "--commit",
+            ]
+      : [
+          "dataset",
+          "verify-remote",
+          "--input",
+          "rows/final.jsonl",
+          "--out-dir",
+          "out/verify",
+          "--target-user-id",
+          "user-bound-1",
+          "--state-code",
+          "0",
+          "--compare-root-payload",
+        ];
   return {
     schema: "tiangong-foundry.command-spec.v1",
-    executable: "/cli",
-    argv: ["dataset", label, "--input", "rows/final.jsonl"],
-    display: `/cli dataset ${label} --input rows/final.jsonl`,
+    executable: retainedCliBin,
+    argv,
+    display: `${retainedCliBin} ${argv.join(" ")}`,
     binding: {
       artifacts: [
         {
@@ -58,20 +117,30 @@ function createHarness(options: HarnessOptions = {}): {
   const events: string[] = [];
   const sleeps: number[] = [];
   const handoffPlanPath = "/repo/handoff/dataset-commit-handoff-plan.json";
-  const commitReportPath = path.posix.join(
-    "/repo/out/commit",
-    options.commitReportRelativePath ?? "process-save-draft/outputs/save-draft-rpc/summary.json",
-  );
+  const commitRel =
+    options.commitReportRelativePath ?? "process-save-draft/outputs/save-draft-rpc/summary.json";
+  const commitReportPath = path.posix.join("/repo/out/commit", commitRel);
   const verifyReportPath = "/repo/out/verify/outputs/remote-verification-report.json";
+  const datasetType = commitRel.startsWith("flow-publish-version/")
+    ? "flow"
+    : commitRel.startsWith("support-save-draft/")
+      ? "support"
+      : "process";
   files.set(handoffPlanPath, {
     status: "ready_for_explicit_commit",
+    dataset_type: datasetType,
+    target_user_id: "user-bound-1",
+    verified_user_id: "user-bound-1",
+    verified_project_ref: "proj-bound-1",
+    account_mode: "ordinary",
+    expected_state_code: "0",
     final_rows_artifact: {
       path: "rows/final.jsonl",
       bytes: 37,
       sha256: artifactSha,
     },
     commands: {
-      commit: commandSpec("save-draft"),
+      commit: commandSpec("save-draft", commitRel),
       post_write_verify: commandSpec("verify-remote"),
     },
     files: {
@@ -85,7 +154,12 @@ function createHarness(options: HarnessOptions = {}): {
     processExecutable: "/node",
     foundryEntryPath: "src/dev-cli.ts",
     repoRoot: "/repo",
-    environment: {},
+    environment: {
+      TIANGONG_LCA_CLI_BIN: retainedCliBin,
+      FOUNDRY_VERIFIED_USER_ID: "user-bound-1",
+      FOUNDRY_VERIFIED_PROJECT_REF: "proj-bound-1",
+      FOUNDRY_ACCOUNT_MODE: "ordinary",
+    },
     resolveRepoPath(value) {
       if (typeof value !== "string" || value.length === 0) return null;
       return value.startsWith("/") ? value : path.posix.join("/repo", value);
@@ -329,6 +403,61 @@ test("batch post-write handoff marks definite spawn failure (spawned=false) as c
   assert.equal(result.blockers[0]?.code, "commit_handoff_command_failed");
 });
 
+test("batch post-write handoff stops immediately on verify spawned=false even with stale report on disk", async () => {
+  const harness = createHarness();
+  const staleVerifyReportPath = "/repo/out/verify/outputs/remote-verification-report.json";
+  harness.files.set(staleVerifyReportPath, {
+    status: "passed_remote_verification",
+    blockers: [],
+  });
+  let acceptCalls = 0;
+  let verifyCalls = 0;
+  const result = await createBatchPostWriteHandoffService({
+    ...harness.adapter,
+    traceHashNormalizationAllowed: () => true,
+    acceptTraceHashOnlyRemoteVerificationMismatch: () => {
+      acceptCalls += 1;
+      return {
+        accepted: true,
+        verifyReportPath: staleVerifyReportPath,
+        acceptanceReportPath: "/repo/out/verify/accepted.json",
+        evidence: [{}],
+      };
+    },
+    async runStage(input) {
+      if (input.stage.includes("post_write_verify")) {
+        verifyCalls += 1;
+        return {
+          stage: input.stage,
+          exit_code: 2,
+          spawned: false,
+          error_code: "cli_v4_legacy_batch_command_removed",
+        };
+      }
+      return harness.adapter.runStage(input);
+    },
+  }).execute({
+    handoffPlanPath: harness.handoffPlanPath,
+    ledgerDir: "/repo/ledger",
+    outDir: "/repo/handoff",
+    logDir: "/repo/logs",
+    label: "process",
+  });
+
+  assert.equal(result.status, "failed");
+  assert.equal(result.commit_dispatched, true);
+  assert.equal(verifyCalls, 1);
+  assert.equal(acceptCalls, 0);
+  assert.deepEqual(harness.sleeps, []);
+  assert.equal(result.blockers[0]?.code, "post_write_verify_command_failed");
+  assert.equal(result.blockers[0]?.post_write_verify_attempts, 1);
+  assert.equal(result.blockers[0]?.post_write_verify_report, null);
+  assert.equal(
+    harness.events.some((event) => event.includes(".closeout:")),
+    false,
+  );
+});
+
 test("batch post-write handoff rejects textual mixed and incomplete conflict evidence", async () => {
   for (const commitReport of [
     {
@@ -377,4 +506,51 @@ test("batch post-write handoff rejects textual mixed and incomplete conflict evi
       false,
     );
   }
+});
+
+test("batch post-write handoff forwards receipt-bound environment, user, and state expectations to trace-hash acceptance", async () => {
+  const harness = createHarness({
+    verifyAttempts: [{ exitCode: 1, report: { status: "blocked_remote_verification" } }],
+  });
+  const plan = harness.files.get(harness.handoffPlanPath)!;
+  plan.verified_project_ref = "projref123";
+  plan.verified_user_id = "user-bound-1";
+  plan.expected_state_code = 0;
+  harness.adapter.environment = {
+    ...harness.adapter.environment,
+    FOUNDRY_VERIFIED_PROJECT_REF: "projref123",
+  };
+
+  let received:
+    | Parameters<BatchPostWriteHandoffAdapter["acceptTraceHashOnlyRemoteVerificationMismatch"]>[0]
+    | null = null;
+  const result = await createBatchPostWriteHandoffService({
+    ...harness.adapter,
+    traceHashNormalizationAllowed: () => true,
+    acceptTraceHashOnlyRemoteVerificationMismatch: (input) => {
+      received = input;
+      return {
+        accepted: true,
+        verifyReportPath: "/repo/out/verify/outputs/accepted-report.json",
+        acceptanceReportPath: "/repo/out/verify/outputs/acceptance.json",
+        evidence: [{}],
+      };
+    },
+  }).execute({
+    handoffPlanPath: harness.handoffPlanPath,
+    ledgerDir: "/repo/ledger",
+    outDir: "/repo/handoff",
+    logDir: "/repo/logs",
+    label: "process",
+  });
+
+  assert.equal(result.status, "completed");
+  assert.deepEqual(received, {
+    verifyReportPath: "/repo/out/verify/outputs/remote-verification-report.json",
+    outDir: "/repo/handoff",
+    repoRoot: "/repo",
+    expectedEnvironment: "https://projref123.supabase.co",
+    expectedUserId: "user-bound-1",
+    expectedStateCode: 0,
+  });
 });

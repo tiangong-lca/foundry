@@ -1,4 +1,4 @@
-import { path, rel, targetUserId, writeJson } from "./foundry-core.ts";
+import { fs, path, rel, sha256Text, targetUserId, writeJson } from "./foundry-core.ts";
 
 export type ReadyFinalizeFixtureOptions = {
   root: string;
@@ -20,12 +20,23 @@ export function writeReadyFinalizeFixture({
   profile = "generic",
   finalizeReportPath = null,
 }: ReadyFinalizeFixtureOptions): ReadyFinalizeFixtureResult {
+  const finalRowsArtifact = fs.existsSync(rowsFile)
+    ? (() => {
+        const rowsBytes = fs.readFileSync(rowsFile);
+        return {
+          path: rel(rowsFile),
+          bytes: rowsBytes.byteLength,
+          sha256: sha256Text(rowsBytes),
+        };
+      })()
+    : null;
   const mutationReport = path.join(root, `${datasetType}-mutation-manifest.json`);
   writeJson(mutationReport, {
     status: "ready_for_remote_write",
     dataset_type: datasetType,
     profile,
     rows_file: rel(rowsFile),
+    ...(finalRowsArtifact ? { final_rows_artifact: finalRowsArtifact } : {}),
     target_user_id: targetUserId,
     counts: {
       blockers: 0,
@@ -48,6 +59,7 @@ export function writeReadyFinalizeFixture({
     dataset_type: datasetType,
     profile,
     rows_file: rel(rowsFile),
+    ...(finalRowsArtifact ? { final_rows_artifact: finalRowsArtifact } : {}),
     target_user_id: targetUserId,
     files: {
       final_rows: rel(rowsFile),

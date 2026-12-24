@@ -12,6 +12,7 @@ import {
   targetUserId,
   writeJson,
 } from "../fixtures/foundry-core.ts";
+import { createQualifiedRetainedLegacyCliStub } from "../fixtures/retained-cli-stub.ts";
 
 function nativeFixture() {
   const fixture = createFixture();
@@ -45,15 +46,19 @@ function nativeFixture() {
   const contractFile = path.join(root, "native-contract.json");
   writeJson(contractFile, contract);
   const outDir = path.join(root, "native-handoff");
-  const handoff = runFoundry([
-    "dataset-commit-handoff-plan",
-    "--finalize-report",
-    rel(fixture.finalizeReport),
-    "--execution-contract-file",
-    contractFile,
-    "--out-dir",
-    outDir,
-  ]);
+  const qualifiedLegacyCli = createQualifiedRetainedLegacyCliStub(path.join(root, "retained-cli"));
+  const handoff = runFoundry(
+    [
+      "dataset-commit-handoff-plan",
+      "--finalize-report",
+      rel(fixture.finalizeReport),
+      "--execution-contract-file",
+      contractFile,
+      "--out-dir",
+      outDir,
+    ],
+    { env: { TIANGONG_LCA_CLI_BIN: qualifiedLegacyCli } },
+  );
   assert.equal(handoff.code, 0, JSON.stringify(handoff.json));
   const report = {
     schema_version: 2,

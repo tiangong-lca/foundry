@@ -406,12 +406,16 @@ export function runFoundry(
     directDevCliTokens.has(firstArg) ||
     args.some((arg) => arg === "--workspace" || arg.startsWith("--workspace="));
   const entry = usesDirectCli ? "src/dev-cli.ts" : "test/fixtures/run-internal-stage.ts";
+  const defaultApiBase = options.env?.FOUNDRY_VERIFIED_PROJECT_REF
+    ? `https://${options.env.FOUNDRY_VERIFIED_PROJECT_REF}.supabase.co`
+    : "https://fixture.supabase.co";
   const result = spawnSync(process.execPath, [entry, ...args], {
     cwd: repoRoot,
     encoding: "utf8",
     env: {
       ...process.env,
       TIDAS_BIN: fakeTidasBin,
+      TIANGONG_LCA_API_BASE_URL: defaultApiBase,
       ...(options.env ?? {}),
     },
     timeout: options.timeout,

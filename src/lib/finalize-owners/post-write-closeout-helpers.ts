@@ -1,29 +1,21 @@
+import {
+  collectPayloadReferenceOccurrences,
+  compareCanonicalDatasetVersions,
+  createReferenceCoverageTracker,
+  isAllowedRemoteReferenceCheck,
+  strictNonNegativeInt,
+} from "../import-curation/internal/workflow-evidence-primitives.ts";
 import type { FoundryArtifactFact } from "../foundry-command-spec.ts";
+import type { IntendedRoot, RootReadbackCheck } from "../post-write-root-proof.ts";
 import type { TraceQueueCoverageValidator } from "../trace-coverage.ts";
-import { validateNativeDraftCloseout } from "./native-draft-closeout.ts";
+import {
+  validateCloseoutCommitReport,
+  validateCloseoutVerifyReportHeader,
+} from "./post-write-commit-report.ts";
 
 export type JsonRecord = Record<string, unknown>;
 
-export type CountRecord = Record<string, unknown> & {
-  failed?: unknown;
-  failure_count?: unknown;
-  executed?: unknown;
-  success_count?: unknown;
-  selected?: unknown;
-  total_rows?: unknown;
-  blockers?: unknown;
-  root_readback_checks?: unknown;
-  root_payload_mismatches?: unknown;
-  unresolved_trace_entries?: unknown;
-  source_exchange_completeness_entries?: unknown;
-  source_reference_rewrites?: unknown;
-  ai_patch_evidence_entries?: unknown;
-  ai_classification_decision_entries?: unknown;
-  ai_location_decision_entries?: unknown;
-  ai_identity_decision_entries?: unknown;
-  source_contact_rewrite_semantic_evidence_entries?: unknown;
-  entries_written?: unknown;
-};
+export type CountRecord = JsonRecord;
 
 export type FileRecord = Record<string, unknown> & {
   checks?: unknown;
@@ -184,7 +176,9 @@ export function createPostWriteCloseoutValidators(deps: PostWriteCloseoutFactory
     commitReportPath,
     datasetType,
     finalRowsFile,
+    finalRowsSha256,
     expectedRows,
+    intendedRoots,
     blockers,
     handoffPlan,
     targetUserId,
@@ -194,96 +188,284 @@ export function createPostWriteCloseoutValidators(deps: PostWriteCloseoutFactory
     commitReportPath: string;
     datasetType: string;
     finalRowsFile: string;
+    finalRowsSha256?: string | null;
     expectedRows: number;
+    intendedRoots?: readonly IntendedRoot[];
     blockers: JsonRecord[];
     handoffPlan?: ReportValue;
     targetUserId?: string;
     expectedStateCode?: number | null;
+  }): { sameIdRecovery: boolean } {
+    return validateCloseoutCommitReport({
+      commitReport,
+      commitReportPath,
+      datasetType,
+      finalRowsFile,
+      finalRowsSha256,
+      expectedRows,
+      intendedRoots,
+      blockers,
+      handoffPlan,
+      targetUserId,
+      expectedStateCode,
+      deps: {
+        asText,
+        fileExists,
+        readJsonLines: deps.readJsonLines,
+        repoRelativeMaybe,
+        repoRelativePath,
+        reportInputPath,
+        resolveRepoPath,
+        sameResolvedPath,
+      },
+    });
+  }
+
+  function validateCloseoutVerifyHeader(input: {
+    verifyReport: ReportValue;
+    handoffPlan?: ReportValue;
+    verifyReportPath: string;
+    finalRowsSha256?: string | null;
+    targetUserId: string;
+    expectedStateCode: number | null;
+    executionEnvironment: NodeJS.ProcessEnv;
+    blockers: JsonRecord[];
+  }): { isTypedVerify: boolean } {
+    return validateCloseoutVerifyReportHeader({
+      ...input,
+      deps: { asText, fileExists, repoRelativePath, resolveRepoPath },
+    });
+  }
+
+  function validateCloseoutVerifyChecks({
+    checks,
+    checksFile,
+    verifyReportPath,
+    counts,
+    expectedRows,
+    intendedRoots,
+    intendedPayloads,
+    targetUserId,
+    expectedStateCode,
+    isTypedVerify,
+    blockers,
+  }: {
+    checks: readonly (RootReadbackCheck & {
+      exact_version?: unknown;
+      latest_version?: unknown;
+    })[];
+    checksFile: string;
+    verifyReportPath: string;
+    counts: CountRecord | null;
+    expectedRows: number;
+    intendedRoots: readonly IntendedRoot[];
+    intendedPayloads: readonly JsonRecord[];
+    targetUserId: string;
+    expectedStateCode: number | null;
+    isTypedVerify: boolean;
+    blockers: JsonRecord[];
   }): void {
-    try {
-      if (
-        validateNativeDraftCloseout({
-          handoff: handoffPlan ?? {},
-          report: commitReport,
-          rowsFile: finalRowsFile,
-          datasetType,
-          targetUserId: targetUserId ?? asText(handoffPlan?.target_user_id),
-          stateCode: asText(expectedStateCode ?? handoffPlan?.expected_state_code),
-          expectedRows,
-          resolveFile: resolveRepoPath,
-          relativePath: repoRelativePath,
-        })
-      )
-        return;
-    } catch {
+    const pushVerifyBlocker = (code: string, message: string, rowIndex: unknown = null) =>
       blockers.push({
-        code: "native_execution_evidence_invalid",
-        message:
-          "Native contract, bound artifacts, command or exact completion evidence is missing, changed or inconsistent; mutation replay is forbidden.",
+        code,
+        message,
+        checks_file: repoRelativePath(checksFile),
+        ...(rowIndex !== null ? { row_index: rowIndex } : {}),
       });
-      return;
-    }
-    const inputPath = resolveRepoPath(reportInputPath(commitReport));
-    const status = asText(commitReport.status);
-    const mode = asText(commitReport.mode);
-    const counts = commitReport.counts ?? {};
-    const failedCount = Number(counts.failed ?? counts.failure_count ?? 0);
-    const executedCount = Number(counts.executed ?? 0);
-    const successCount = Number(counts.success_count ?? 0);
-    const selectedCount = Number(counts.selected ?? counts.total_rows ?? 0);
-
-    if (!inputPath || !sameResolvedPath(inputPath, finalRowsFile)) {
+    if (counts?.rows !== undefined && strictNonNegativeInt(counts.rows) !== expectedRows) {
       blockers.push({
-        code: "commit_report_input_mismatch",
-        message: "Commit report input must match the handoff final rows file.",
-        commit_report: repoRelativePath(commitReportPath),
-        expected_input: repoRelativeMaybe(finalRowsFile),
-        actual_input: inputPath ? repoRelativeMaybe(inputPath) : null,
+        code: "post_write_verify_row_count_mismatch",
+        message: `Post-write verification counts.rows must equal ${expectedRows}.`,
+        post_write_verify_report: repoRelativePath(verifyReportPath),
       });
     }
-    if (mode !== "commit") {
+    if (counts?.checked !== undefined && strictNonNegativeInt(counts.checked) !== checks.length) {
       blockers.push({
-        code: "commit_report_not_commit_mode",
-        message: `Commit report mode is ${mode || "missing"}; expected commit.`,
-        commit_report: repoRelativePath(commitReportPath),
+        code: "post_write_verify_checked_count_mismatch",
+        message: `Post-write verification counts.checked must equal ${checks.length}.`,
+        post_write_verify_report: repoRelativePath(verifyReportPath),
       });
     }
-    if (Object.hasOwn(commitReport, "commit") && commitReport.commit !== true) {
-      blockers.push({
-        code: "commit_report_commit_flag_false",
-        message: "Commit report has commit=false; dry-run reports cannot close an import.",
-        commit_report: repoRelativePath(commitReportPath),
-      });
+    const intendedByIdx = new Map(intendedRoots.map((r) => [r.rowIndex, r]));
+    const refTracker =
+      isTypedVerify && intendedPayloads.length === intendedRoots.length
+        ? createReferenceCoverageTracker(
+            intendedRoots.map((r, i) =>
+              collectPayloadReferenceOccurrences(intendedPayloads[i], r.table || null),
+            ),
+          )
+        : null;
+    const rootLookupRows = new Set<number>();
+    for (const check of checks) {
+      if (check?.status !== "ok") {
+        pushVerifyBlocker(
+          "post_write_verify_check_not_ok",
+          `Post-write verification check (${String(check?.role ?? "unknown")}) is ${String(check?.status ?? "missing")}.`,
+          check?.row_index ?? null,
+        );
+        continue;
+      }
+      if (check.role === "root") {
+        const isReadback = String(check.path ?? "").endsWith("#readback");
+        const idx = check.row_index !== undefined ? strictNonNegativeInt(check.row_index) : null;
+        const matched =
+          idx !== null
+            ? (intendedByIdx.get(idx) ?? null)
+            : (intendedRoots.find(
+                (r) =>
+                  r.table === asText(check.table) &&
+                  r.id === asText(check.id) &&
+                  r.version === asText(check.version),
+              ) ?? null);
+        if (isReadback) {
+          if (matched) {
+            if (
+              (isTypedVerify || check.exact_version !== undefined) &&
+              asText(check.exact_version) !== matched.version
+            ) {
+              pushVerifyBlocker(
+                "post_write_verify_root_lookup_invalid",
+                "Root readback check exact_version mismatch.",
+                check.row_index ?? null,
+              );
+            }
+            if (check.latest_version !== undefined && check.latest_version !== null) {
+              const delta = compareCanonicalDatasetVersions(
+                matched.version,
+                asText(check.latest_version),
+              );
+              if (delta === null || (isTypedVerify ? delta !== 0 : delta < 0)) {
+                pushVerifyBlocker(
+                  "post_write_verify_root_lookup_invalid",
+                  "Root readback check latest_version is missing or outdated.",
+                  check.row_index ?? null,
+                );
+              }
+            }
+          }
+          continue;
+        }
+        if (
+          !matched ||
+          matched.table !== asText(check.table) ||
+          matched.id !== asText(check.id) ||
+          matched.version !== asText(check.version) ||
+          rootLookupRows.has(matched.rowIndex)
+        ) {
+          pushVerifyBlocker(
+            "post_write_verify_root_lookup_invalid",
+            "Non-readback root check is unexpected, duplicated, or mismatched.",
+            check.row_index ?? null,
+          );
+          continue;
+        }
+        rootLookupRows.add(matched.rowIndex);
+        if (
+          (isTypedVerify || check.remote_user_id !== undefined) &&
+          (!targetUserId || asText(check.remote_user_id) !== targetUserId)
+        ) {
+          pushVerifyBlocker(
+            "post_write_verify_owner_not_proven",
+            "Root lookup check owner disagrees with handoff target_user_id.",
+            check.row_index ?? null,
+          );
+        }
+        if (
+          (isTypedVerify || check.remote_state_code !== undefined) &&
+          (typeof check.remote_state_code !== "number" ||
+            expectedStateCode === null ||
+            check.remote_state_code !== expectedStateCode)
+        ) {
+          pushVerifyBlocker(
+            "post_write_verify_state_code_not_proven",
+            "Root lookup check state_code disagrees with handoff expected_state_code.",
+            check.row_index ?? null,
+          );
+        }
+        if (
+          (isTypedVerify || check.exact_version !== undefined) &&
+          asText(check.exact_version) !== matched.version
+        ) {
+          pushVerifyBlocker(
+            "post_write_verify_root_lookup_invalid",
+            "Root lookup check exact_version mismatch.",
+            check.row_index ?? null,
+          );
+        }
+        if (isTypedVerify || check.latest_version !== undefined) {
+          const delta = compareCanonicalDatasetVersions(
+            matched.version,
+            asText(check.latest_version),
+          );
+          if (delta === null || (isTypedVerify ? delta !== 0 : delta < 0)) {
+            pushVerifyBlocker(
+              "post_write_verify_root_lookup_invalid",
+              "Root lookup check latest_version is missing or outdated.",
+              check.row_index ?? null,
+            );
+          }
+        }
+      } else if (check.role === "reference") {
+        if (!isTypedVerify) continue;
+        const idx = strictNonNegativeInt(check.row_index);
+        const precedingAllowed =
+          refTracker && idx !== null && idx < intendedRoots.length
+            ? refTracker.precedingAllowedPaths(
+                idx,
+                asText(check.table),
+                asText(check.id),
+                asText(check.version),
+              )
+            : null;
+        if (
+          idx === null ||
+          idx >= intendedRoots.length ||
+          !isAllowedRemoteReferenceCheck(check, {
+            targetUserId,
+            requireTypedState: true,
+            precedingAllowedPaths: precedingAllowed,
+          })
+        ) {
+          pushVerifyBlocker(
+            "post_write_verify_reference_invalid",
+            "Post-write verification reference check failed typed state/version proof.",
+            check.row_index ?? null,
+          );
+          continue;
+        }
+        const order = compareCanonicalDatasetVersions(
+          asText(check.latest_version),
+          asText(check.version),
+        );
+        if (refTracker && order !== null && order >= 0) {
+          refTracker.recordVerified(
+            idx,
+            asText(check.table),
+            asText(check.id),
+            asText(check.version),
+            asText(check.path),
+            order > 0,
+          );
+        }
+      } else if (isTypedVerify) {
+        pushVerifyBlocker(
+          "post_write_verify_check_role_invalid",
+          `Unexpected check role '${String(check?.role ?? "missing")}' in typed verify report.`,
+          check?.row_index ?? null,
+        );
+      }
     }
-    if (!status || /with_failures|failure|failed|prepared/u.test(status)) {
-      blockers.push({
-        code: "commit_report_status_not_completed",
-        message: `Commit report status is ${status || "missing"}; expected a completed commit without failures.`,
-        commit_report: repoRelativePath(commitReportPath),
-      });
+    if (isTypedVerify && rootLookupRows.size !== expectedRows) {
+      pushVerifyBlocker(
+        "post_write_verify_root_lookup_incomplete",
+        `Typed verify checks contain ${rootLookupRows.size} root lookups; expected ${expectedRows}.`,
+      );
     }
-    if (!Number.isFinite(failedCount) || failedCount !== 0) {
-      blockers.push({
-        code: "commit_report_failures_present",
-        message: `Commit report contains ${Number.isFinite(failedCount) ? failedCount : "unknown"} failed rows.`,
-        commit_report: repoRelativePath(commitReportPath),
-      });
-    }
-
-    const committedRows = datasetType === "flow" ? successCount : executedCount || successCount;
-    if (!Number.isFinite(committedRows) || committedRows < expectedRows || expectedRows <= 0) {
-      blockers.push({
-        code: "commit_report_row_count_incomplete",
-        message: `Commit report proves ${Number.isFinite(committedRows) ? committedRows : "unknown"} committed rows; expected ${expectedRows}.`,
-        commit_report: repoRelativePath(commitReportPath),
-      });
-    }
-    if (selectedCount && selectedCount < expectedRows) {
-      blockers.push({
-        code: "commit_report_selected_count_incomplete",
-        message: `Commit report selected ${selectedCount} rows; expected at least ${expectedRows}.`,
-        commit_report: repoRelativePath(commitReportPath),
-      });
+    if (refTracker && !refTracker.allCovered()) {
+      pushVerifyBlocker(
+        "post_write_verify_reference_incomplete",
+        "Typed verify checks do not cover all dataset references in final rows.",
+      );
     }
   }
 
@@ -532,6 +714,8 @@ export function createPostWriteCloseoutValidators(deps: PostWriteCloseoutFactory
 
   return {
     validateCommitReportForCloseout,
+    validateCloseoutVerifyHeader,
+    validateCloseoutVerifyChecks,
     validateTraceQueuesForCloseout,
     buildPostWriteCloseoutReportPayload,
   };

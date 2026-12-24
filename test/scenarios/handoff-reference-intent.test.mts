@@ -10,6 +10,7 @@ import { parseFoundryCommandSpec } from "../../src/lib/foundry-command-spec.ts";
 import { processRowWithFlowRef } from "../fixtures/row-builders.ts";
 import { writeReadyFinalizeFixture } from "../fixtures/finalize-fixtures.ts";
 import { targetUserId } from "../fixtures/foundry-core.ts";
+import { createQualifiedRetainedLegacyCliStub } from "../fixtures/retained-cli-stub.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 function write(file: string, value: unknown) {
@@ -90,6 +91,14 @@ function fixture(t: import("node:test").TestContext) {
   };
   finalize.files.remote_verify_report = precommitFile;
   write(prepared.finalizeReport, finalize);
+  const previousCliBin = process.env.TIANGONG_LCA_CLI_BIN;
+  process.env.TIANGONG_LCA_CLI_BIN = createQualifiedRetainedLegacyCliStub(
+    path.join(root, "retained-cli"),
+  );
+  t.after(() => {
+    if (previousCliBin === undefined) delete process.env.TIANGONG_LCA_CLI_BIN;
+    else process.env.TIANGONG_LCA_CLI_BIN = previousCliBin;
+  });
   const app = createFoundryApplication({ repoRoot });
   const run = (extra: Record<string, unknown> = {}) =>
     app.execute("dataset-commit-handoff-plan", {

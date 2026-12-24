@@ -19,6 +19,7 @@ import {
   writeJsonLines,
   writeText,
 } from "../fixtures/foundry-core.ts";
+import { createQualifiedRetainedLegacyCliStub } from "../fixtures/retained-cli-stub.ts";
 import { createFixture } from "../fixtures/full-context-fixtures.ts";
 import { assertFoundryCommandSpecArtifactsCurrent } from "../../src/lib/foundry-command-spec.ts";
 
@@ -348,7 +349,22 @@ test("post-write closeout requires common:other trace queues to match final rows
   ]);
   const checksFile = path.join(root, "remote-verification.jsonl");
   const rowPayloadSha256 = canonicalPayloadSha256(readJsonLines(rowsFile)[0]);
+  const rowsFileSha = sha256Text(fs.readFileSync(rowsFile));
+  const fixtureOrigin = "https://fixture.supabase.co";
   writeJsonLines(checksFile, [
+    {
+      role: "root",
+      table: "processes",
+      id: processId,
+      version: "00.00.001",
+      path: "/processDataSet",
+      status: "ok",
+      exact_version: "00.00.001",
+      latest_version: "00.00.001",
+      remote_user_id: targetUserId,
+      remote_state_code: 0,
+      row_index: 0,
+    },
     {
       role: "root",
       table: "processes",
@@ -356,6 +372,7 @@ test("post-write closeout requires common:other trace queues to match final rows
       version: "00.00.001",
       path: "processes/0#readback",
       status: "ok",
+      exact_version: "00.00.001",
       local_payload_sha256: rowPayloadSha256,
       remote_payload_sha256: rowPayloadSha256,
       remote_user_id: targetUserId,
@@ -373,10 +390,18 @@ test("post-write closeout requires common:other trace queues to match final rows
   });
   const verifyReport = path.join(root, "remote-verification-report.json");
   writeJson(verifyReport, {
+    schema: "tiangong-foundry.typed-cli-v4-remote-verify.v1",
     status: "passed_remote_verification",
+    environment: fixtureOrigin,
+    target_user_id: targetUserId,
+    state_code: 0,
+    compare_root_payload: true,
     input_path: rel(rowsFile),
+    input_sha256: rowsFileSha,
     blockers: [],
     counts: {
+      rows: 1,
+      checked: 2,
       blockers: 0,
       root_readback_checks: 1,
       root_payload_mismatches: 0,
@@ -492,6 +517,11 @@ test("post-write closeout requires common:other trace queues to match final rows
       source_exchange_completeness_entries: 0,
       ai_patch_evidence_entries: 1,
     },
+    final_rows_artifact: {
+      path: rel(rowsFile),
+      bytes: fs.readFileSync(rowsFile).byteLength,
+      sha256: sha256Text(fs.readFileSync(rowsFile)),
+    },
     files: {
       unresolved_traces: rel(unresolvedQueue),
       source_exchange_completeness_traces: rel(sourceExchangeQueue),
@@ -502,6 +532,11 @@ test("post-write closeout requires common:other trace queues to match final rows
     dataset_type: "process",
     profile: "bafu",
     target_user_id: targetUserId,
+    final_rows_artifact: {
+      path: rel(rowsFile),
+      bytes: fs.readFileSync(rowsFile).byteLength,
+      sha256: sha256Text(fs.readFileSync(rowsFile)),
+    },
     files: {
       final_rows: rel(rowsFile),
       mutation_manifest: rel(mutationReport),
@@ -594,15 +629,21 @@ test("post-write closeout requires common:other trace queues to match final rows
       },
     ]);
 
-    const passed = runFoundry([
-      "dataset-commit-handoff-plan",
-      "--finalize-report",
-      rel(finalizeReport),
-      "--state-code",
-      "0",
-      "--out-dir",
-      rel(path.join(root, "passed-handoff")),
-    ]);
+    const qualifiedLegacyCli = createQualifiedRetainedLegacyCliStub(
+      path.join(root, "retained-cli"),
+    );
+    const passed = runFoundry(
+      [
+        "dataset-commit-handoff-plan",
+        "--finalize-report",
+        rel(finalizeReport),
+        "--state-code",
+        "0",
+        "--out-dir",
+        rel(path.join(root, "passed-handoff")),
+      ],
+      { env: { TIANGONG_LCA_CLI_BIN: qualifiedLegacyCli } },
+    );
     assert.equal(passed.code, 0);
     assert.equal(passed.json.status, "ready_for_explicit_commit");
     assert.equal(passed.json.counts.unresolved_trace_entries, 1);
@@ -675,12 +716,18 @@ test("flow commit handoff includes target user id on publish-version command", (
       },
     },
   ]);
+  const flowRowsArtifact = {
+    path: rel(rowsFile),
+    bytes: fs.readFileSync(rowsFile).byteLength,
+    sha256: sha256Text(fs.readFileSync(rowsFile)),
+  };
   const mutationReport = path.join(root, "dataset-mutation-manifest.json");
   writeJson(mutationReport, {
     status: "ready_for_remote_write",
     dataset_type: "flow",
     profile: "generic",
     target_user_id: targetUserId,
+    final_rows_artifact: flowRowsArtifact,
     counts: {
       blockers: 0,
       write_candidates: 1,
@@ -696,6 +743,7 @@ test("flow commit handoff includes target user id on publish-version command", (
     dataset_type: "flow",
     profile: "generic",
     target_user_id: targetUserId,
+    final_rows_artifact: flowRowsArtifact,
     files: {
       final_rows: rel(rowsFile),
       mutation_manifest: rel(mutationReport),
@@ -711,15 +759,40 @@ test("flow commit handoff includes target user id on publish-version command", (
   });
 
   try {
-    const handoff = runFoundry([
-      "dataset-commit-handoff-plan",
-      "--finalize-report",
-      rel(finalizeReport),
-      "--state-code",
-      "0",
-      "--out-dir",
-      rel(path.join(root, "handoff")),
-    ]);
+    const blockedUnqualified = runFoundry(
+      [
+        "dataset-commit-handoff-plan",
+        "--finalize-report",
+        rel(finalizeReport),
+        "--state-code",
+        "0",
+        "--out-dir",
+        rel(path.join(root, "handoff-unqualified")),
+      ],
+      { env: { TIANGONG_LCA_CLI_BIN: "/legacy-stub/tiangong-lca" } },
+    );
+    assert.equal(blockedUnqualified.code, 1);
+    assert.equal(blockedUnqualified.json.status, "blocked");
+    assert.ok(
+      blockedUnqualified.json.blockers.some(
+        (b) => b.code === "cli_v4_legacy_batch_command_removed",
+      ),
+    );
+    const qualifiedLegacyCli = createQualifiedRetainedLegacyCliStub(
+      path.join(root, "retained-cli"),
+    );
+    const handoff = runFoundry(
+      [
+        "dataset-commit-handoff-plan",
+        "--finalize-report",
+        rel(finalizeReport),
+        "--state-code",
+        "0",
+        "--out-dir",
+        rel(path.join(root, "handoff")),
+      ],
+      { env: { TIANGONG_LCA_CLI_BIN: qualifiedLegacyCli } },
+    );
     assert.equal(handoff.code, 0, JSON.stringify(handoff.json, null, 2));
     assert.equal(handoff.json.status, "ready_for_explicit_commit");
     assert.equal(handoff.json.commands.commit.schema, "tiangong-foundry.command-spec.v1");
@@ -764,12 +837,18 @@ test("process commit handoff defaults draft state code and records account guard
       },
     },
   ]);
+  const procRowsArtifact = {
+    path: rel(rowsFile),
+    bytes: fs.readFileSync(rowsFile).byteLength,
+    sha256: sha256Text(fs.readFileSync(rowsFile)),
+  };
   const mutationReport = path.join(root, "dataset-mutation-manifest.json");
   writeJson(mutationReport, {
     status: "ready_for_remote_write",
     dataset_type: "process",
     profile: "generic",
     target_user_id: targetUserId,
+    final_rows_artifact: procRowsArtifact,
     counts: {
       blockers: 0,
       write_candidates: 1,
@@ -785,6 +864,7 @@ test("process commit handoff defaults draft state code and records account guard
     dataset_type: "process",
     profile: "generic",
     target_user_id: targetUserId,
+    final_rows_artifact: procRowsArtifact,
     files: {
       final_rows: rel(rowsFile),
       mutation_manifest: rel(mutationReport),
@@ -800,13 +880,19 @@ test("process commit handoff defaults draft state code and records account guard
   });
 
   try {
-    const handoff = runFoundry([
-      "dataset-commit-handoff-plan",
-      "--finalize-report",
-      rel(finalizeReport),
-      "--out-dir",
-      rel(path.join(root, "handoff")),
-    ]);
+    const qualifiedLegacyCli = createQualifiedRetainedLegacyCliStub(
+      path.join(root, "retained-cli"),
+    );
+    const handoff = runFoundry(
+      [
+        "dataset-commit-handoff-plan",
+        "--finalize-report",
+        rel(finalizeReport),
+        "--out-dir",
+        rel(path.join(root, "handoff")),
+      ],
+      { env: { TIANGONG_LCA_CLI_BIN: qualifiedLegacyCli } },
+    );
     assert.equal(handoff.code, 0, JSON.stringify(handoff.json, null, 2));
     assert.equal(handoff.json.status, "ready_for_explicit_commit");
     assert.equal(handoff.json.expected_state_code, "0");

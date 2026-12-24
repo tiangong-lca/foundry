@@ -441,6 +441,7 @@ export async function recordFoundryWorkflowAuthorization(
       const owners = createFoundryFinalizeOwners(context, qualified, temporary, {
         environment,
         tidasExecutable: qualified.tidas.executable_path,
+        datasetType: request.datasetType,
       });
       handoff = workflowObject(
         owners.handoff.runDatasetCommitHandoffPlan({

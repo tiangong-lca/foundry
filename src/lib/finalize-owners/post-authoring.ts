@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isRetainedLegacyCliRuntime } from "../cli-compatibility-capabilities.ts";
+import { createFileArtifactFact } from "../foundry-command-spec.ts";
 import { selectFinalizeReferenceInputs } from "./finalize-reference-inputs.ts";
+import { snapshotDirectoryJsonFiles } from "./handoff-report-freshness.ts";
+import { reconcileFinalizeRowsArtifact } from "./ready-scope-authority.ts";
 import {
   attachHandoffAndLedgerToFinalizeReport,
   attachLocationAuditReportFile,
@@ -32,6 +36,7 @@ import { createSourceContactRewriteRunner } from "./post-authoring-support-rewri
 import {
   compactStageReportWithTiming,
   postAuthoringFinalizeStageContract,
+  resolveEffectiveFinalizeTargetUser,
   stageStatus,
   timedFinalizeStage,
   verifiedReferenceLedgerFilesForDir,
@@ -452,15 +457,21 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
       outDir,
       supportTypes,
     );
+    const { effectiveTargetUserId, effectiveOptions } = resolveEffectiveFinalizeTargetUser(
+      options,
+      deps.executionEnvironment ?? process.env,
+    );
     const dryRunArgs = buildDryRunCliArgs({
       deps,
       datasetType,
       supportTypes,
       cleanedRowsFile,
       dryRunOutDir,
-      options,
+      options: effectiveOptions,
       taskAuthorization,
+      referenceFiles: referenceInputs.qaFiles,
     });
+    const dryRunPreSnapMap = prewriteGateReady ? snapshotDirectoryJsonFiles(dryRunOutDir) : null;
     const dryRunStage = timeStage(dryRunStageName, () =>
       attachDryRunReportFile({
         stage: prewriteGateReady
@@ -474,8 +485,26 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
         dryRunOutDir,
         prewriteGateReady,
         reportFileFromCliStage,
+        preRunSnapMap: dryRunPreSnapMap,
       }),
     );
+    if (prewriteGateReady && dryRunStage.spawned === false) {
+      prewriteGateBlockers.push({
+        code: String(dryRunStage.report?.error_code || "dry_run_stage_not_spawned"),
+        stage: dryRunStageName,
+        message: dryRunStage.stderr || "Dry-run stage was refused before spawning the CLI process.",
+      });
+    } else if (
+      prewriteGateReady &&
+      dryRunStage.exit_code !== undefined &&
+      dryRunStage.exit_code !== 0
+    ) {
+      prewriteGateBlockers.push({
+        code: "dry_run_stage_failed",
+        stage: dryRunStageName,
+        message: "Dry-run stage exited with a non-zero status.",
+      });
+    }
 
     let remoteVerifyStage: FinalizeStage | null = null;
     let remoteVerifyReportFile: string | null = null;
@@ -485,7 +514,7 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
         deps,
         cleanedRowsFile,
         remoteOutDir,
-        options,
+        options: effectiveOptions,
         referenceIntentFile: referenceInputs.intentFile,
       });
       remoteVerifyStage = timeStage("remote_verify_precommit", () => {
@@ -512,11 +541,21 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
         options.ledgerDir || options.importLedgerDir || path.join(outDir, "import-ledger"),
       ),
     );
+    const resolvedCliVersion = deps.resolveTiangongLcaCliCommand?.()?.package_version ?? null;
+    const requestedRootPolicy = String(
+      options.remoteRootPolicy || options.rootPolicy || "candidate",
+    )
+      .trim()
+      .toLowerCase();
+    const expectedRootPolicy =
+      requestedRootPolicy === "candidate" || requestedRootPolicy === "existing"
+        ? requestedRootPolicy
+        : null;
     const mutationManifest = timeStage("mutation_manifest", () =>
       runDatasetMutationManifest({
         repoRoot,
         options: buildMutationManifestOptions({
-          options,
+          options: effectiveOptions,
           datasetType,
           rowsFile,
           cleanedRowsFile,
@@ -541,6 +580,13 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
             sourceContactRewriteStage.files?.source_reference_rewrites ||
             sourceReferenceRewritesFileForRowsFile(rowsFile, options),
         }),
+        trustedContext: {
+          evidenceContract: isRetainedLegacyCliRuntime(resolvedCliVersion) ? "legacy" : "typed_v4",
+          expectedRootPolicy,
+          expectedCompareRootPayload: booleanOption(
+            options.compareRootPayload || options.remoteCompareRootPayload,
+          ),
+        },
       }),
     );
     const supportSummary = computeSourceContactSupportSummary({
@@ -581,6 +627,13 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
       mutationManifest,
     });
     const timingsByStage = new Map(finalizeTimings.map((timing) => [timing.stage, timing]));
+    const rowsDriftCheck = reconcileFinalizeRowsArtifact({
+      cleanedRowsFile,
+      mutationManifestArtifact: mutationManifest.final_rows_artifact,
+      createArtifactFact: (filePath) =>
+        createFileArtifactFact({ role: "final_rows", path: repoRelativePath(filePath), filePath }),
+    });
+    if (rowsDriftCheck.driftBlocker) prewriteGateBlockers.push(rowsDriftCheck.driftBlocker);
     const mutationBlockerCount = Number(mutationManifest.counts?.blockers ?? 0);
     const mutationManifestBlockers = collectMutationManifestBlockers(ensureArray, mutationManifest);
     const blockerCount = mutationBlockerCount + prewriteGateBlockers.length;
@@ -644,6 +697,7 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
       mutationBlockerCount,
       prewriteGateBlockers,
     });
+    const finalRowsArtifactFact = rowsDriftCheck.fact;
     const report = {
       schema_version: 1,
       started_at_utc: finalizeStartedAtUtc,
@@ -659,6 +713,15 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
       source_contact_rows_file: reportProjection.sourceContactRowsRef,
       canonical_support_rows_file: reportProjection.canonicalSupportRowsRef,
       final_rows_file: repoRelativeMaybe(cleanedRowsFile),
+      ...(finalRowsArtifactFact
+        ? {
+            final_rows_artifact: {
+              path: finalRowsArtifactFact.path,
+              bytes: finalRowsArtifactFact.bytes,
+              sha256: finalRowsArtifactFact.sha256,
+            },
+          }
+        : {}),
       remote_write_mode: "read-only",
       policy: buildFinalizeReportPolicy(identityPreflightRequired),
       counts: reportProjection.counts,
@@ -671,16 +734,30 @@ export function createPostAuthoringFinalizeCommands(deps: FinalizeDependencies) 
     };
     const reportPath = path.join(outDir, "dataset-post-authoring-finalize-report.json");
     writeJson(reportPath, report);
-    const commitHandoffPlan = timeStage("commit_handoff_plan", () =>
-      runDatasetCommitHandoffPlan({
-        finalizeReport: reportPath,
-        outDir: path.join(outDir, "commit-handoff"),
-        stateCode:
-          options.commitStateCode ?? options.postWriteStateCode ?? options.stateCode ?? "0",
-        targetUserId: options.targetUserId,
-        rootPolicy: options.postWriteRootPolicy || options.rootPolicy || options.remoteRootPolicy,
-      }),
+    const skipBlockedRefIntentHandoff = Boolean(
+      referenceInputs.intentFile &&
+      status !== "ready_for_remote_write" &&
+      remoteVerifyStage?.status !== "passed_remote_verification",
     );
+    const commitHandoffPlan = skipBlockedRefIntentHandoff
+      ? {
+          status: "blocked",
+          counts: { blockers: report.blockers.length },
+          blockers: report.blockers,
+          commands: { commit: null, post_write_verify: null },
+          files: { report: null },
+        }
+      : timeStage("commit_handoff_plan", () =>
+          runDatasetCommitHandoffPlan({
+            finalizeReport: reportPath,
+            outDir: path.join(outDir, "commit-handoff"),
+            stateCode:
+              options.commitStateCode ?? options.postWriteStateCode ?? options.stateCode ?? "0",
+            targetUserId: effectiveTargetUserId,
+            rootPolicy:
+              options.postWriteRootPolicy || options.rootPolicy || options.remoteRootPolicy,
+          }),
+        );
     const commit_handoff_blockers = commitHandoffPlan.counts?.blockers ?? 0;
     const importLedger = writeFinalizeImportLedger
       ? timeStage("import_ledger", () =>

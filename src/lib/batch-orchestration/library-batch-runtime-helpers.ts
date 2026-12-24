@@ -11,6 +11,10 @@ import {
 import process from "node:process";
 import type { SchemaPaths } from "../bafu-classification/schema-repair.ts";
 import type { BatchFinalizeStageResult as StageResult } from "../bafu-orchestration/batch-finalize-stage.ts";
+import {
+  redactCredentialText,
+  redactDiagnosticValue,
+} from "../finalize-owners/secret-redaction.ts";
 import { resolveInstalledTiangongLcaCliPackage } from "../foundry-runtime-utils.ts";
 import { resolveFoundryStageSpawnCommand } from "../foundry-stage-invocation.ts";
 import type { JsonRecord } from "./library-batch-profile-strategy.ts";
@@ -376,13 +380,13 @@ export function createLibraryBatchRuntimeHelpers({
         if (timeout) clearTimeout(timeout);
         if (killTimer) clearTimeout(killTimer);
         const stdoutText = Buffer.concat(out.chunks).toString("utf8");
-        const stdout = out.truncated
+        const rawOut = out.truncated
           ? `${stdoutText}\n[stdout truncated at ${limitBytes} bytes]\n`
           : stdoutText;
-        const stderr = `${Buffer.concat(err.chunks).toString("utf8")}${err.truncated ? `\n[stderr truncated at ${limitBytes} bytes]\n` : ""}${extraStderr}`;
+        const rawErr = `${Buffer.concat(err.chunks).toString("utf8")}${err.truncated ? `\n[stderr truncated at ${limitBytes} bytes]\n` : ""}${extraStderr}`;
         try {
-          writeDurableFile(stdoutLog, stdout, guard());
-          writeDurableFile(stderrLog, stderr, guard());
+          writeDurableFile(stdoutLog, redactCredentialText(rawOut), guard());
+          writeDurableFile(stderrLog, redactCredentialText(rawErr), guard());
         } catch (error) {
           reject(
             Object.assign(error instanceof Error ? error : new Error(String(error)), { spawned }),
@@ -391,7 +395,7 @@ export function createLibraryBatchRuntimeHelpers({
         }
         resolve({
           stage,
-          command: commandString(command),
+          command: redactCredentialText(commandString(command)),
           exit_code: timedOut ? 124 : typeof code === "number" ? code : 1,
           signal: signal ?? null,
           timed_out: timedOut,
@@ -401,7 +405,9 @@ export function createLibraryBatchRuntimeHelpers({
           finished_at_utc: nowIso(),
           stdout_log: repoRelative(stdoutLog),
           stderr_log: repoRelative(stderrLog),
-          json: out.truncated ? null : parseJsonStdout(stdoutText),
+          json: out.truncated
+            ? null
+            : (redactDiagnosticValue(parseJsonStdout(stdoutText)) as JsonRecord | null),
         });
       };
       const childEnv = { ...process.env };
@@ -471,16 +477,10 @@ export function createLibraryBatchRuntimeHelpers({
       flowProductCategory: cat("flows_product"),
       flowElementaryCategory: cat("flows_elementary"),
       location: cat("locations"),
-      allClassification: [
-        "contacts",
-        "flowproperties",
-        "flows_elementary",
-        "flows_product",
-        "lciamethods",
-        "processes",
-        "sources",
-        "unitgroups",
-      ].map(cat),
+      allClassification:
+        "contacts,flowproperties,flows_elementary,flows_product,lciamethods,processes,sources,unitgroups"
+          .split(",")
+          .map(cat),
     };
   }
 

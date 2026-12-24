@@ -3,9 +3,26 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { JsonRecord } from "./foundry-golden-fixtures.ts";
 
+function isReviewedGenericSupportFinalRowsArtifact(value: unknown, expectedPath: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const rec = value as JsonRecord;
+  return (
+    Object.keys(rec).sort().join(",") === "bytes,path,sha256" &&
+    rec.bytes === 1387 &&
+    rec.sha256 === "f3dccb0340f14773b7f8e3ca23fe8f99d0db420fbe90789b068f5dd9636ca1dd" &&
+    typeof rec.path === "string" &&
+    rec.path === expectedPath &&
+    rec.path
+      .replaceAll("\\", "/")
+      .endsWith("/post-authoring-finalize/cleanup/support.cleaned.jsonl")
+  );
+}
+
 export function normalizeGoldenLegacyContracts(value: JsonRecord): JsonRecord | null {
-  // #98 adds current profile-rule evidence to the fixed generic support fixture.
-  // Only this exact reviewed rule digest may be omitted for the old/new comparison.
+  // #98 adds current profile-rule evidence to the fixed generic support fixture,
+  // and #419 adds exact final_rows_artifact (path, bytes, sha256) to both the
+  // finalize and mutation-manifest reports for upstream-to-handoff reconciliation.
+  // Only these exact reviewed fixture digests may be omitted for old/new comparison.
   if (
     value.profile === "generic" &&
     value.dataset_type === "support" &&
@@ -14,7 +31,22 @@ export function normalizeGoldenLegacyContracts(value: JsonRecord): JsonRecord | 
       "6f0186da749ee4be26717071c4294b2fc7adf8eada2d37013c326324497e4bf4"
   ) {
     const { profile_rules_sha256: _profileRules, ...priorEnvelope } = value;
+    if (
+      isReviewedGenericSupportFinalRowsArtifact(priorEnvelope.final_rows_artifact, value.rows_file)
+    ) {
+      const { final_rows_artifact: _finalRowsArtifact, ...rest } = priorEnvelope;
+      return rest;
+    }
     return priorEnvelope;
+  }
+  if (
+    value.profile === "generic" &&
+    value.dataset_type === "support" &&
+    value.remote_write_mode === "read-only" &&
+    isReviewedGenericSupportFinalRowsArtifact(value.final_rows_artifact, value.final_rows_file)
+  ) {
+    const { final_rows_artifact: _finalRowsArtifact, ...priorFinalize } = value;
+    return priorFinalize;
   }
   // #98: exact reviewed rule-list transition from historical global exceptions to
   // task-bound authority. Bind the entire four-profile public projection; any other

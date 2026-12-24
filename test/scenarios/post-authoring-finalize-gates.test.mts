@@ -57,6 +57,11 @@ test("flow post-authoring finalize dry-run omits unsupported state-code flag", (
     }),
   ]);
   const fakeCli = path.join(root, "bin", "fake-cli.cjs");
+  writeJson(path.join(root, "bin", "package.json"), {
+    name: "@tiangong-lca/cli",
+    version: "0.1.28",
+    bin: { "tiangong-lca": "./fake-cli.cjs" },
+  });
   const callsFile = path.join(root, "fake-cli-calls.jsonl");
   writeText(
     fakeCli,
@@ -193,7 +198,7 @@ process.exit(2);
         "--rows-file",
         rel(rowsFile),
         "--target-user-id",
-        targetUserId,
+        "c536ee37-64ab-427b-b7e3-4e2bb4fdffb7",
         "--auth-receipt",
         rel(authReceiptFile),
         "--expected-project-ref",
@@ -466,7 +471,7 @@ process.stdout.write(JSON.stringify(report));
         "--ruleset-file",
         rel(context.rulesetFile),
         "--target-user-id",
-        targetUserId,
+        "c536ee37-64ab-427b-b7e3-4e2bb4fdffb7",
         "--auth-receipt",
         rel(authReceiptFile),
         "--expected-project-ref",
@@ -600,7 +605,7 @@ test("post-authoring finalize skips forced identity preflight refresh when curre
         "--ruleset-file",
         rel(context.rulesetFile),
         "--target-user-id",
-        targetUserId,
+        "c536ee37-64ab-427b-b7e3-4e2bb4fdffb7",
         "--auth-receipt",
         rel(authReceiptFile),
         "--expected-project-ref",

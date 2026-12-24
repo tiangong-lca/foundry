@@ -4,6 +4,8 @@ import {
   assertReferenceIntentSelection,
   readHandoffReferenceEvidence,
 } from "./handoff-reference-intent.ts";
+import { reconcileCommitHandoffInputs } from "./post-write-commit-report.ts";
+import { reconcileUpstreamFinalRowsArtifacts } from "./ready-scope-authority.ts";
 import process from "node:process";
 import { createFileArtifactFact, createFoundryCommandSpec } from "../foundry-command-spec.ts";
 import type { TraceQueueCoverageValidator } from "../trace-coverage.ts";
@@ -21,6 +23,7 @@ import {
   reserveNativeHandoffDirectory,
   nativeDraftCommitArguments,
 } from "./native-draft-handoff.ts";
+import { detectRemovedV4BatchCommandWithPrefix } from "./typed-cli-v4-stage.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -93,6 +96,7 @@ export type CommitHandoffOptions = Record<string, unknown> & {
 
 export type CommitHandoffFactoryDependencies = {
   executionEnvironment?: NodeJS.ProcessEnv;
+  allowExternalCommandSubstitution?: boolean;
   appendOption: (args: string[], option: string, value: unknown) => unknown;
   asText: (value: unknown) => string;
   countJsonLinesFile: (filePath: string) => number;
@@ -140,7 +144,6 @@ function commitCommandForDatasetType(
         `${datasetType} rows are reference-only for Foundry imports and cannot be committed through dataset save-draft.`,
       );
     }
-    // Override: mint account-local (My Data, state_code=0) support rows.
     return [
       ...cliPrefix(),
       "dataset",
@@ -156,35 +159,13 @@ function commitCommandForDatasetType(
       "--json",
     ];
   }
-  if (datasetType === "support") {
-    const supportArgs = [
+  if (["support", "contact", "source"].includes(datasetType)) {
+    const args = [
       ...cliPrefix(),
       "dataset",
       "save-draft",
       "--type",
-      "auto",
-      "--input",
-      rowsFile,
-      "--out-dir",
-      path.join(outDir, "commit", "support-save-draft"),
-      "--commit",
-      "--json",
-    ];
-    // A mixed support set may carry account-local FP/UG (P1a), which are
-    // reference-only types gated behind the override. No-op for contact/source-
-    // only support sets, so it is safe to pass whenever the override is active.
-    if (allowAccountLocalSupportAndElementary) {
-      supportArgs.push("--allow-account-local-support");
-    }
-    return supportArgs;
-  }
-  if (["contact", "source"].includes(datasetType)) {
-    return [
-      ...cliPrefix(),
-      "dataset",
-      "save-draft",
-      "--type",
-      datasetType,
+      datasetType === "support" ? "auto" : datasetType,
       "--input",
       rowsFile,
       "--out-dir",
@@ -192,52 +173,39 @@ function commitCommandForDatasetType(
       "--commit",
       "--json",
     ];
-  }
-  if (datasetType === "flow") {
-    const args = [
-      ...cliPrefix(),
-      "flow",
-      "publish-version",
-      "--input-file",
-      rowsFile,
-      "--out-dir",
-      path.join(outDir, "commit", "flow-publish-version"),
-      "--commit",
-      "--json",
-    ];
-    appendOption!(args, "--target-user-id", targetUserId);
+    if (datasetType === "support" && allowAccountLocalSupportAndElementary) {
+      args.push("--allow-account-local-support");
+    }
     return args;
   }
-  if (datasetType === "lifecyclemodel") {
-    return [
-      ...cliPrefix(),
-      "lifecyclemodel",
-      "save-draft",
-      "--input",
-      rowsFile,
-      "--out-dir",
-      path.join(outDir, "commit", "lifecyclemodel-save-draft"),
-      "--commit",
-      "--json",
-    ];
-  }
+  const commitDir = (name: string) => path.join(outDir, "commit", name);
+  const spec =
+    datasetType === "flow"
+      ? { cmd: ["flow", "publish-version"], flag: "--input-file", dir: "flow-publish-version" }
+      : datasetType === "lifecyclemodel"
+        ? {
+            cmd: ["lifecyclemodel", "save-draft"],
+            flag: "--input",
+            dir: "lifecyclemodel-save-draft",
+          }
+        : { cmd: ["process", "save-draft"], flag: "--input", dir: "process-save-draft" };
   const args = [
     ...cliPrefix(),
-    "process",
-    "save-draft",
-    "--input",
+    ...spec.cmd,
+    spec.flag,
     rowsFile,
     "--out-dir",
-    path.join(outDir, "commit", "process-save-draft"),
+    commitDir(spec.dir),
     "--commit",
     "--json",
   ];
-  appendOption!(args, "--target-user-id", targetUserId);
+  if (datasetType !== "lifecyclemodel") appendOption!(args, "--target-user-id", targetUserId);
   return args;
 }
 
 export function createCommitHandoffCommands({
   executionEnvironment = process.env,
+  allowExternalCommandSubstitution = false,
   appendOption,
   asText,
   countJsonLinesFile,
@@ -347,9 +315,20 @@ export function createCommitHandoffCommands({
       );
     }
     const finalizeReport = finalizeArtifact.value;
-    const datasetType = String(options.type || finalizeReport.dataset_type || "")
-      .trim()
-      .toLowerCase();
+    const finalizeDir = path.dirname(finalizeArtifact.path);
+    const outDir = resolveRepoPath(options.outDir || path.join(finalizeDir, "commit-handoff"))!;
+    const mutationArtifact = readJsonArtifactOption(
+      options.mutationManifest || finalizeReport.files?.mutation_manifest,
+    );
+    const reconciled = reconcileCommitHandoffInputs({
+      options,
+      finalizeReport,
+      mutationReport: mutationArtifact?.value ?? null,
+      executionEnvironment,
+      asText,
+      resolveRepoPath,
+    });
+    const datasetType = reconciled.datasetType;
     if (
       !["contact", "source", "support", "process", "flow", "lifecyclemodel"].includes(datasetType)
     ) {
@@ -357,25 +336,9 @@ export function createCommitHandoffCommands({
         `Unsupported dataset type for commit handoff: ${datasetType || "(missing)"}.`,
       );
     }
-
-    const finalizeDir = path.dirname(finalizeArtifact.path);
-    const outDir = resolveRepoPath(options.outDir || path.join(finalizeDir, "commit-handoff"))!;
-    const finalRowsFile = resolveRepoPath(
-      options.rowsFile ||
-        options.finalRowsFile ||
-        finalizeReport.files?.final_rows ||
-        finalizeReport.final_rows_file,
-    );
-    const mutationArtifact = readJsonArtifactOption(
-      options.mutationManifest || finalizeReport.files?.mutation_manifest,
-    );
-    const targetUserId = asText(
-      options.targetUserId ||
-        mutationArtifact?.value?.target_user_id ||
-        finalizeReport.target_user_id ||
-        executionEnvironment.FOUNDRY_TARGET_USER_ID,
-    );
-    const verifiedProjectRef = asText(executionEnvironment.FOUNDRY_VERIFIED_PROJECT_REF);
+    const finalRowsFile = reconciled.finalRowsFile;
+    const targetUserId = reconciled.targetUserId;
+    const verifiedProjectRef = reconciled.verifiedProjectRef;
     const verifiedUserId = asText(executionEnvironment.FOUNDRY_VERIFIED_USER_ID);
     const accountMode =
       asText(options.accountMode || executionEnvironment.FOUNDRY_ACCOUNT_MODE).toLowerCase() ||
@@ -414,7 +377,7 @@ export function createCommitHandoffCommands({
     if (reference && fs.existsSync(outDir))
       throw new Error("--reference-intent-file requires a fresh handoff output directory.");
     const commitSupportsTargetUserId = !native && ["flow", "process"].includes(datasetType);
-    const blockers: JsonRecord[] = [];
+    const blockers: JsonRecord[] = [...reconciled.blockers];
 
     if (finalizeReport.status !== "ready_for_remote_write") {
       blockers.push({
@@ -460,10 +423,10 @@ export function createCommitHandoffCommands({
           "Commit handoff requires explicit target_user_id evidence from mutation manifest or options.",
       });
     }
-    if (verifiedUserId && verifiedUserId !== targetUserId) {
+    if (stateCode !== "0") {
       blockers.push({
-        code: "verified_account_target_user_mismatch",
-        message: "Commit handoff target_user_id must match the receipt-verified account user.",
+        code: "expected_state_code_not_draft",
+        message: `Commit handoff only authorizes draft writes (expected_state_code=0); received ${stateCode}.`,
       });
     }
     if (!["ordinary", "production-test"].includes(accountMode)) {
@@ -631,6 +594,15 @@ export function createCommitHandoffCommands({
             filePath: finalRowsFile,
           })
         : null;
+    blockers.push(
+      ...reconcileUpstreamFinalRowsArtifacts({
+        upstreams: [finalizeReport, mutationArtifact?.value],
+        finalRowsFile,
+        finalRowsArtifact,
+        asText,
+        resolveRepoPath,
+      }),
+    );
     if (reference) {
       verifyArgs.push("--reference-intent-file", reference.intentFile);
       if (reference.rows_sha256 !== finalRowsArtifact?.sha256)
@@ -684,6 +656,29 @@ export function createCommitHandoffCommands({
       },
       blockers,
     });
+    const removedCommands = allowExternalCommandSubstitution
+      ? []
+      : [
+          ...new Set(
+            [commitArgs, verifyArgs]
+              .filter((a) => a.length > 0)
+              .map((a) =>
+                detectRemovedV4BatchCommandWithPrefix(cliPrefix, a.slice(cliPrefix.length), {
+                  repoRoot,
+                  cwd: repoRoot,
+                  env: executionEnvironment,
+                }),
+              )
+              .filter((v): v is string => Boolean(v)),
+          ),
+        ];
+    if (removedCommands.length > 0) {
+      blockers.push({
+        code: "cli_v4_legacy_batch_command_removed",
+        removed_commands: removedCommands,
+        message: `Installed @tiangong-lca/cli@0.4.6 removed legacy batch handoff command(s): ${removedCommands.join(", ")}.`,
+      });
+    }
     const readyForExplicitCommit = blockers.length === 0;
     const boundArtifacts = finalRowsArtifact
       ? [finalRowsArtifact, ...(native ? [native.artifact] : []), ...(reference?.artifacts ?? [])]

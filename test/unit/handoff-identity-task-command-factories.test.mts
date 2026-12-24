@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createCommitHandoffCommands } from "../../src/commands/commit-handoff.ts";
 import { createIdentityDecisionTaskCommands } from "../../src/commands/identity-decision-task.ts";
 import { profileFor } from "../../src/lib/import-curation/internal/profiles-config.ts";
+import { createQualifiedRetainedLegacyCliStub } from "../fixtures/retained-cli-stub.ts";
 import {
   authorizedProfileOptions,
   taskAuthorizationFixture,
@@ -130,9 +131,18 @@ function handoffHarness(
   executionEnvironment: NodeJS.ProcessEnv = process.env,
 ) {
   const traceCoverageCalls: unknown[] = [];
+  const retainedCliBin = createQualifiedRetainedLegacyCliStub(path.join(root, "retained-cli"));
+  const effectiveEnv = new Proxy(executionEnvironment, {
+    get(target, prop, receiver) {
+      if (prop === "TIANGONG_LCA_CLI_BIN" && target.TIANGONG_LCA_CLI_BIN === undefined) {
+        return retainedCliBin;
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
   const resolveRepoPath = (value: unknown) => resolveFrom(root, value);
   const commands = createCommitHandoffCommands({
-    executionEnvironment,
+    executionEnvironment: effectiveEnv,
     appendOption(args: string[], name: string, value: unknown) {
       const text = asText(value);
       if (text) args.push(name, text);
@@ -162,7 +172,7 @@ function handoffHarness(
     repoRoot: root,
     resolveRepoPath,
     resolveTiangongLcaCliCommand() {
-      return { command: process.execPath, args: ["/installed/tiangong-lca.js"] };
+      return { command: process.execPath, args: [retainedCliBin] };
     },
     resolveTiangongLcaCliBin() {
       return "/unused/tiangong-lca";
@@ -175,17 +185,44 @@ function handoffHarness(
     },
     writeJson,
   });
-  return { commands, traceCoverageCalls };
+  return { commands, traceCoverageCalls, retainedCliBin };
 }
 
-function writeHandoffFixture(root: string): { finalize: string; rows: string; rowsText: string } {
+function syncFixtureRowsArtifact(root: string, rows: string): void {
+  const bytes = fs.readFileSync(rows);
+  const artifact = {
+    path: relativeTo(root, rows),
+    bytes: bytes.byteLength,
+    sha256: sha256(bytes),
+  };
+  for (const relPath of ["scope/finalize.json", "scope/mutation.json"]) {
+    const filePath = path.join(root, relPath);
+    if (!fs.existsSync(filePath)) continue;
+    const doc = JSON.parse(fs.readFileSync(filePath, "utf8")) as JsonObject;
+    doc.final_rows_artifact = artifact;
+    writeJson(filePath, doc);
+  }
+}
+
+function writeHandoffFixture(
+  root: string,
+  overrides: { datasetType?: string; targetUserId?: string } = {},
+): { finalize: string; rows: string; rowsText: string } {
+  const datasetType = overrides.datasetType ?? "process";
+  const targetUserId = overrides.targetUserId ?? "owner-1";
   const rows = path.join(root, "scope/final-rows.jsonl");
   const rowsText = `${JSON.stringify({ processDataSet: { id: "process-1" } })}\n`;
   writeText(rows, rowsText);
+  const finalRowsArtifact = {
+    path: relativeTo(root, rows),
+    bytes: Buffer.byteLength(rowsText),
+    sha256: sha256(rowsText),
+  };
   writeJson(path.join(root, "scope/mutation.json"), {
     status: "ready_for_remote_write",
     profile: "generic",
-    target_user_id: "owner-1",
+    target_user_id: targetUserId,
+    final_rows_artifact: finalRowsArtifact,
     counts: {
       write_candidates: 1,
       unresolved_trace_entries: 0,
@@ -197,9 +234,10 @@ function writeHandoffFixture(root: string): { finalize: string; rows: string; ro
   const finalize = path.join(root, "scope/finalize.json");
   writeJson(finalize, {
     status: "ready_for_remote_write",
-    dataset_type: "process",
+    dataset_type: datasetType,
     profile: "generic",
-    target_user_id: "owner-1",
+    target_user_id: targetUserId,
+    final_rows_artifact: finalRowsArtifact,
     counts: { location_audit_blockers: 0, write_candidates: 1 },
     files: {
       final_rows: relativeTo(root, rows),
@@ -239,7 +277,7 @@ test("handoff rejects ambiguous or unsupported execution-contract selection befo
 test("explicit native insert handoff binds each supported payload and contract without legacy fallback", () => {
   for (const type of ["flow", "process", "source"]) {
     withTempRoot(`native-${type}-handoff`, (root) => {
-      const fixture = writeHandoffFixture(root);
+      const fixture = writeHandoffFixture(root, { datasetType: type });
       const id = "11111111-1111-4111-8111-111111111111";
       const version = "00.00.001";
       const payload = {
@@ -254,6 +292,7 @@ test("explicit native insert handoff binds each supported payload and contract w
         },
       };
       writeJsonLines(fixture.rows, [payload]);
+      syncFixtureRowsArtifact(root, fixture.rows);
       const contract = path.join(root, "insert-contract.json");
       writeJson(contract, {
         schema_version: "dataset-save-draft-execution-contract.v1",
@@ -293,7 +332,7 @@ test("explicit native insert handoff binds each supported payload and contract w
       assert.equal(report.status, "ready_for_explicit_commit");
       const argv = report.commands.commit!.argv;
       assert.deepEqual(argv.slice(0, 5), [
-        "/installed/tiangong-lca.js",
+        path.join(root, "retained-cli/node_modules/@tiangong-lca/cli/bin/tiangong-lca.js"),
         "dataset",
         "save-draft",
         "--type",
@@ -582,7 +621,7 @@ function draftContractFor(
 test("explicit native draft handoff binds a save_draft update and preserves the exact CLI action projection", () => {
   for (const type of ["process", "source"]) {
     withTempRoot(`native-save-draft-${type}`, (root) => {
-      const fixture = writeHandoffFixture(root);
+      const fixture = writeHandoffFixture(root, { datasetType: type });
       const id = "22222222-2222-4222-8222-222222222222";
       const version = "01.01.000";
       const table = type === "process" ? "processes" : `${type}s`;
@@ -591,6 +630,7 @@ test("explicit native draft handoff binds a save_draft update and preserves the 
       const beforeSha256 = sha256Json(beforePayload);
       assert.notEqual(beforeSha256, sha256Json(payload));
       writeJsonLines(fixture.rows, [payload]);
+      syncFixtureRowsArtifact(root, fixture.rows);
       const contractBytes = draftContractFor(`save-draft-${type}`, [
         draftActionFor("update-one", payload, table, id, version, "save_draft", beforeSha256),
       ]);
@@ -617,7 +657,7 @@ test("explicit native draft handoff binds a save_draft update and preserves the 
       assert.equal(report.final_rows_artifact?.sha256, sha256(fs.readFileSync(fixture.rows)));
       const argv = report.commands.commit!.argv;
       assert.deepEqual(argv.slice(0, 5), [
-        "/installed/tiangong-lca.js",
+        path.join(root, "retained-cli/node_modules/@tiangong-lca/cli/bin/tiangong-lca.js"),
         "dataset",
         "save-draft",
         "--type",
@@ -705,6 +745,7 @@ test("explicit native draft handoff derives mixed insert/save_draft metadata fro
     const beforePayload = draftPayloadFor(type, updateId, version, "before");
     const updatePayload = draftPayloadFor(type, updateId, version, "after");
     writeJsonLines(fixture.rows, [insertPayload, updatePayload]);
+    syncFixtureRowsArtifact(root, fixture.rows);
     const contractBytes = draftContractFor("mixed-process", [
       draftActionFor("create-one", insertPayload, "processes", insertId, version, "insert", null),
       draftActionFor(
@@ -920,6 +961,7 @@ test("native draft closeout rejects forged, incomplete or wrong-operation recove
     const beforePayload = draftPayloadFor(type, id, version, "before");
     const payload = draftPayloadFor(type, id, version, "after");
     writeJsonLines(fixture.rows, [payload]);
+    syncFixtureRowsArtifact(root, fixture.rows);
     const contractBytes = draftContractFor("recovered-process", [
       draftActionFor(
         "update-one",
@@ -1068,11 +1110,11 @@ test("native draft closeout rejects forged, incomplete or wrong-operation recove
 test("mixed support handoff rechecks exact task actions against actual final rows", () => {
   withTempRoot("handoff-task-authorization", (root) =>
     withoutAccountEnvironment(() => {
-      const fixture = writeHandoffFixture(root);
+      const owner = "11111111-1111-4111-8111-111111111111";
+      const fixture = writeHandoffFixture(root, { datasetType: "support", targetUserId: owner });
       writeJson(path.join(root, "specs/import-profiles.json"), {
         profiles: { generic: { id: "generic" } },
       });
-      const owner = "11111111-1111-4111-8111-111111111111";
       const fp = {
         flowPropertyDataSet: {
           flowPropertiesInformation: { dataSetInformation: { "common:UUID": "fp" } },
@@ -1082,6 +1124,7 @@ test("mixed support handoff rechecks exact task actions against actual final row
         unitGroupDataSet: { unitGroupInformation: { dataSetInformation: { "common:UUID": "ug" } } },
       };
       writeText(fixture.rows, `${JSON.stringify(fp)}\n`);
+      syncFixtureRowsArtifact(root, fixture.rows);
       const { commands } = handoffHarness(root);
       const options = {
         finalizeReport: fixture.finalize,
@@ -1111,6 +1154,7 @@ test("mixed support handoff rechecks exact task actions against actual final row
       assert.equal(fpReady.status, "ready_for_explicit_commit");
       assert.ok(fpReady.commands.commit?.argv.includes("--allow-account-local-support"));
       writeText(fixture.rows, `${JSON.stringify(fp)}\n${JSON.stringify(ug)}\n`);
+      syncFixtureRowsArtifact(root, fixture.rows);
       const widened = commands.runDatasetCommitHandoffPlan({
         ...options,
         ...fpGrant,
@@ -1181,8 +1225,9 @@ test("old non-generic ready reports require current rule evidence before handoff
 test("retained QA exceptions require a live task grant at the final handoff", () => {
   withTempRoot("handoff-qa-approval", (root) =>
     withoutAccountEnvironment(() => {
-      const fixture = writeHandoffFixture(root);
       const rules = { id: "generic" };
+      const grant = taskAuthorizationFixture("generic", rules);
+      const fixture = writeHandoffFixture(root, { targetUserId: grant.binding.user_id });
       writeJson(path.join(root, "specs/import-profiles.json"), { profiles: { generic: rules } });
       const mutationPath = path.join(root, "scope/mutation.json");
       const mutation = JSON.parse(fs.readFileSync(mutationPath, "utf8"));
@@ -1190,7 +1235,6 @@ test("retained QA exceptions require a live task grant at the final handoff", ()
         ...mutation,
         required_qa_waiver_codes: ["process_material_balance_deviation"],
       });
-      const grant = taskAuthorizationFixture("generic", rules);
       grant.binding.input_scope_sha256 = sha256(fs.readFileSync(fixture.rows, "utf8"));
       grant.authorization.binding = { ...grant.binding };
       grant.authorization.allowed_actions = [];
@@ -1269,7 +1313,7 @@ test("commit handoff binds exact final-row bytes, argv order, hashes, and report
     assert.equal(commit.schema, "tiangong-foundry.command-spec.v1");
     assert.equal(commit.executable, process.execPath);
     assert.deepEqual(commit.argv, [
-      "/installed/tiangong-lca.js",
+      path.join(root, "retained-cli/node_modules/@tiangong-lca/cli/bin/tiangong-lca.js"),
       "process",
       "save-draft",
       "--input",

@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import {
+  asText,
   fileExists,
   readJson,
   repoRelativeArtifactPath,
@@ -7,6 +10,11 @@ import {
   resolveRepoPath,
   sameArtifactPath,
 } from "./runtime-io.ts";
+import {
+  strictNonNegativeInt,
+  validateTypedDryRunEvidence,
+} from "./workflow-evidence-primitives.ts";
+import { collectRemoteVerifyIntegrityBlockers } from "./workflow-remote-verify-contract.ts";
 import {
   deterministicRowsFileTransformEntries,
   patchApplyOutputChainsThroughIdentityRewrite,
@@ -90,6 +98,22 @@ interface BuildEvidenceScopeOptions {
   patchCollectArtifact?: ArtifactEnvelope | null;
   requirePatchCollectReport?: unknown;
   requireCurationGate?: boolean;
+  expectedTargetUserId?: string | null;
+  expectedEnvironment?: string | null;
+  requireTypedV4Evidence?: boolean;
+  evidenceContract?: "typed_v4" | "edge_support" | "legacy";
+  expectedRootPolicy?: "candidate" | "existing" | null;
+  expectedCompareRootPayload?: boolean | null;
+  validateEdgeSupportPrecommit?: (input: {
+    rowsFile: string;
+    rows: readonly unknown[];
+    report: JsonRecord;
+    reportPath: string;
+  }) => void;
+  rows?: readonly unknown[] | null;
+  finalRowsSha256?: string | null;
+  datasetType?: string | null;
+  referenceRowsFile?: string | null;
   remoteVerifyArtifact?: ArtifactEnvelope | null;
   identityDecisionApplyContext?: TransformContextLike | null;
   identityReferenceRewriteContext?: TransformContextLike | null;
@@ -151,6 +175,17 @@ export function buildEvidenceScopeBlockers({
   patchCollectArtifact,
   requirePatchCollectReport,
   requireCurationGate = true,
+  expectedTargetUserId = null,
+  expectedEnvironment = null,
+  requireTypedV4Evidence = false,
+  evidenceContract,
+  expectedRootPolicy = null,
+  expectedCompareRootPayload = null,
+  validateEdgeSupportPrecommit,
+  rows = null,
+  finalRowsSha256 = null,
+  datasetType = null,
+  referenceRowsFile = null,
   remoteVerifyArtifact,
   identityDecisionApplyContext,
   identityReferenceRewriteContext,
@@ -160,6 +195,7 @@ export function buildEvidenceScopeBlockers({
   cleanupContext: _cleanupContext,
 }: BuildEvidenceScopeOptions): JsonRecord[] {
   const blockers: JsonRecord[] = [];
+  let loadedQaReport: JsonRecord | null = null;
   const finalRowsFile = path.resolve(rowsFile as string);
   const schemaInput = schemaReportArtifact?.value?.input_path;
   if (!schemaInput) {
@@ -258,6 +294,7 @@ export function buildEvidenceScopeBlockers({
       } else {
         try {
           const qaReport = readJson<JsonRecord>(qaReportPath!);
+          loadedQaReport = qaReport;
           const qaRowsFile = qaReport.rows_file ?? qaReport.input_path ?? qaReport.inputPath;
           if (!qaRowsFile) {
             blockers.push({
@@ -512,6 +549,117 @@ export function buildEvidenceScopeBlockers({
         }),
       );
     }
+    const effectiveContract = evidenceContract ?? (requireTypedV4Evidence ? "typed_v4" : "legacy");
+    const drySchema = dryRunReportArtifact.value?.schema;
+    if (effectiveContract === "edge_support") {
+      const rawCounts = dryRunReportArtifact.value?.counts;
+      const counts =
+        rawCounts && typeof rawCounts === "object" && !Array.isArray(rawCounts)
+          ? (rawCounts as JsonRecord)
+          : null;
+      const selected = counts ? strictNonNegativeInt(counts.selected) : null;
+      const executed = counts ? strictNonNegativeInt(counts.executed) : null;
+      const failed = counts ? strictNonNegativeInt(counts.failed) : null;
+      if (
+        drySchema !== "tiangong-foundry.edge-support-dry-run.v1" ||
+        dryRunReportArtifact.value?.status !== "completed_dataset_save_draft" ||
+        dryRunReportArtifact.value?.mode !== "dry_run" ||
+        dryRunReportArtifact.value?.dry_run !== true ||
+        dryRunReportArtifact.value?.commit !== false ||
+        selected === null ||
+        (rows && selected !== rows.length) ||
+        executed !== 0 ||
+        failed !== 0
+      ) {
+        blockers.push(
+          evidenceScopeBlocker({
+            code: "dry_run_report_failed",
+            stage: "dry_run",
+            message: "Edge support dry-run report failed strict contract verification.",
+            expected: "completed_dataset_save_draft",
+            actual: dryRunReportArtifact.value?.status ?? null,
+            artifact: dryRunReportArtifact.path,
+            repoRoot,
+          }),
+        );
+      }
+    } else if (
+      effectiveContract === "typed_v4" ||
+      drySchema === "tiangong-foundry.typed-cli-v4-dry-run.v1"
+    ) {
+      const typedCheck = validateTypedDryRunEvidence({
+        repoRoot,
+        finalRowsFile,
+        expectedInputSha256: finalRowsSha256,
+        rows,
+        datasetType,
+        dryRunReport: dryRunReportArtifact.value,
+        cleanupReport: cleanupArtifact?.value ?? null,
+        qaReport: loadedQaReport,
+        selectedReferenceFile: referenceRowsFile,
+      });
+      if (!typedCheck.ok) {
+        blockers.push(
+          evidenceScopeBlocker({
+            code: "dry_run_report_failed",
+            stage: "dry_run",
+            message: typedCheck.message,
+            expected: "completed",
+            actual: dryRunReportArtifact.value?.status ?? null,
+            artifact: dryRunReportArtifact.path,
+            repoRoot,
+          }),
+        );
+      }
+    } else {
+      const counts = (dryRunReportArtifact.value?.counts ?? {}) as JsonRecord;
+      const untrustedEdgeSchema = drySchema === "tiangong-foundry.edge-support-dry-run.v1";
+      const nonZeroFailed = counts.failed !== undefined && Number(counts.failed) !== 0;
+      const nonZeroExecuted = counts.executed !== undefined && Number(counts.executed) !== 0;
+      const badFlags =
+        dryRunReportArtifact.value?.dry_run === false ||
+        dryRunReportArtifact.value?.commit === true;
+      const badCounts =
+        (counts.selected !== undefined && rows && Number(counts.selected) !== rows.length) ||
+        (counts.prepared !== undefined &&
+          counts.selected !== undefined &&
+          Number(counts.prepared) !== Number(counts.selected));
+      const badStatus =
+        dryRunReportArtifact.value?.status !== undefined &&
+        !/^(?:completed(?:_[a-z0-9_]+)?|passed|ok|dry_run_passed)$/u.test(
+          asText(dryRunReportArtifact.value.status),
+        );
+      const expectedSha =
+        finalRowsSha256 ??
+        (fileExists(finalRowsFile)
+          ? createHash("sha256").update(fs.readFileSync(finalRowsFile)).digest("hex")
+          : null);
+      const badInputSha =
+        dryRunReportArtifact.value?.input_sha256 !== undefined &&
+        expectedSha !== null &&
+        dryRunReportArtifact.value.input_sha256 !== expectedSha;
+      if (
+        untrustedEdgeSchema ||
+        badStatus ||
+        nonZeroFailed ||
+        nonZeroExecuted ||
+        badFlags ||
+        badCounts ||
+        badInputSha
+      ) {
+        blockers.push(
+          evidenceScopeBlocker({
+            code: "dry_run_report_failed",
+            stage: "dry_run",
+            message: "Dry-run report status, counts, mode, or input digest failed verification.",
+            expected: "completed",
+            actual: dryRunReportArtifact.value?.status ?? null,
+            artifact: dryRunReportArtifact.path,
+            repoRoot,
+          }),
+        );
+      }
+    }
   }
 
   if (remoteVerifyArtifact) {
@@ -540,6 +688,37 @@ export function buildEvidenceScopeBlockers({
           actual: remoteInput,
           artifact: remoteVerifyArtifact.path,
           repoRoot,
+        }),
+      );
+    } else {
+      blockers.push(
+        ...collectRemoteVerifyIntegrityBlockers({
+          repoRoot,
+          finalRowsFile,
+          expectedInputSha256: finalRowsSha256,
+          rows: rows ? [...rows] : null,
+          datasetType,
+          remoteVerifyArtifact: {
+            path: remoteVerifyArtifact.path,
+            value: remoteVerifyArtifact.value ?? undefined,
+          },
+          expectedTargetUserId,
+          expectedEnvironment,
+          requireTypedV4Evidence,
+          evidenceContract: evidenceContract ?? (requireTypedV4Evidence ? "typed_v4" : "legacy"),
+          expectedRootPolicy,
+          expectedCompareRootPayload,
+          validateEdgeSupportPrecommit,
+          makeBlocker: (input) =>
+            evidenceScopeBlocker({
+              code: input.code,
+              stage: input.stage,
+              message: input.message,
+              expected: input.expected ?? null,
+              actual: input.actual ?? null,
+              artifact: input.artifact,
+              repoRoot,
+            }),
         }),
       );
     }

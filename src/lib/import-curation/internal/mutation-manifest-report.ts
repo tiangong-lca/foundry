@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { type FullContextAiCompletion } from "./context-inputs.ts";
@@ -14,6 +15,10 @@ import {
   writeJson,
   writeJsonLines,
 } from "./runtime-io.ts";
+import {
+  matchesImmutableFileSnapshot,
+  type ImmutableFileSnapshot,
+} from "./workflow-evidence-primitives.ts";
 import {
   type JsonRecord,
   type MutationManifestItem,
@@ -81,9 +86,28 @@ export interface MutationManifestOptions extends JsonRecord {
   verifiedFlowLedgers?: unknown;
 }
 
+export type ManifestEvidenceContract = "typed_v4" | "edge_support" | "legacy";
+
+export interface MutationManifestTrustedContext {
+  evidenceContract?: ManifestEvidenceContract;
+  executionEnvironment?: NodeJS.ProcessEnv | null;
+  verifiedProjectRef?: string | null;
+  verifiedUserId?: string | null;
+  datasetType?: string | null;
+  expectedRootPolicy?: "candidate" | "existing" | null;
+  expectedCompareRootPayload?: boolean | null;
+  validateEdgeSupportPrecommit?: (input: {
+    rowsFile: string;
+    rows: readonly unknown[];
+    report: JsonRecord;
+    reportPath: string;
+  }) => void;
+}
+
 export interface MutationManifestArgs {
   repoRoot?: string;
   options?: MutationManifestOptions;
+  trustedContext?: MutationManifestTrustedContext;
 }
 
 export interface VerifiedReferenceProof {
@@ -104,6 +128,7 @@ export interface WriteMutationManifestReportInput {
   outDir: string;
   datasetType: DatasetType;
   rowsFile: string;
+  rowsSnapshot?: ImmutableFileSnapshot;
   referenceRowsFile: string | null;
   referenceRows: unknown[];
   targetUserId: string;
@@ -207,6 +232,7 @@ export function writeMutationManifestReport({
   outDir,
   datasetType,
   rowsFile,
+  rowsSnapshot,
   referenceRowsFile,
   referenceRows,
   targetUserId,
@@ -240,7 +266,26 @@ export function writeMutationManifestReport({
   writeItems,
   referenceItems,
 }: WriteMutationManifestReportInput): JsonRecord {
-  const items = [...writeItems, ...referenceItems];
+  const rowsDrifted = Boolean(
+    rowsSnapshot && !matchesImmutableFileSnapshot(rowsFile, rowsSnapshot),
+  );
+  const driftBlockers: JsonRecord[] = rowsDrifted
+    ? [
+        {
+          code: "final_rows_artifact_drift",
+          stage: "mutation_manifest",
+          message:
+            "Final rows file changed on disk between row validation and mutation manifest emission.",
+        },
+      ]
+    : [];
+  const effectiveWriteItems = rowsDrifted
+    ? writeItems.map((item) => ({ ...item, blockers: [...item.blockers, ...driftBlockers] }))
+    : writeItems;
+  const effectiveScopeBlockers = rowsDrifted
+    ? [...evidenceScopeBlockers, ...driftBlockers]
+    : evidenceScopeBlockers;
+  const items = [...effectiveWriteItems, ...referenceItems];
   const unresolvedTraceItems = items.flatMap((item) =>
     ensureArray(item?.foundry_traces?.unresolved_traces),
   );
@@ -250,26 +295,28 @@ export function writeMutationManifestReport({
   const sourceExchangeCompletenessItems = items.flatMap((item) =>
     ensureArray(item?.foundry_traces?.source_exchange_completeness),
   );
-  const blockerCount = items.reduce((total, item) => total + item.blockers.length, 0);
+  const blockerCount =
+    items.reduce((total, item) => total + item.blockers.length, 0) +
+    (rowsDrifted && effectiveWriteItems.length === 0 ? driftBlockers.length : 0);
   const cleanupStatus = cleanupArtifact?.value?.status ?? "not_provided";
   const remoteVerifyStatus = remoteVerifyArtifact?.value?.status ?? "not_provided";
   const status =
     blockerCount > 0
       ? "blocked"
-      : writeItems.length > 0
+      : effectiveWriteItems.length > 0
         ? "ready_for_remote_write"
         : "ready_reference_only";
   const readyWriteRows =
     status === "ready_for_remote_write"
       ? writeEntries
           .filter((_entry, index) => {
-            const item = writeItems[index];
+            const item = effectiveWriteItems[index];
             return item?.decision === "write_or_update" && item.blockers.length === 0;
           })
           .map((entry) => entry.row)
       : [];
   const blockedWriteRows = writeEntries
-    .filter((_entry, index) => writeItems[index]?.blockers.length > 0)
+    .filter((_entry, index) => effectiveWriteItems[index]?.blockers.length > 0)
     .map((entry) => entry.row);
   const usesQaWaivers = writeEntries.some(({ identity }) => {
     const entity = curationEntities.get(identityKey(identity)) ?? curationEntities.get(identity.id);
@@ -278,6 +325,24 @@ export function writeMutationManifestReport({
       Number(entity?.waived_finding_count ?? 0) > 0
     );
   });
+  const rowsBytes = rowsSnapshot
+    ? null
+    : fs.existsSync(rowsFile)
+      ? fs.readFileSync(rowsFile)
+      : null;
+  const finalRowsArtifact = rowsSnapshot
+    ? {
+        path: repoRelativePath(root, rowsFile),
+        bytes: rowsSnapshot.byteLength,
+        sha256: rowsSnapshot.sha256,
+      }
+    : rowsBytes
+      ? {
+          path: repoRelativePath(root, rowsFile),
+          bytes: rowsBytes.byteLength,
+          sha256: createHash("sha256").update(rowsBytes).digest("hex"),
+        }
+      : null;
   const report = {
     schema_version: 1,
     generated_at_utc: nowIso(),
@@ -293,6 +358,7 @@ export function writeMutationManifestReport({
       : {}),
     dataset_type: datasetType,
     rows_file: repoRelativePath(root, rowsFile),
+    ...(finalRowsArtifact ? { final_rows_artifact: finalRowsArtifact } : {}),
     reference_rows_file:
       referenceRowsFile && fileExists(referenceRowsFile)
         ? repoRelativePath(root, referenceRowsFile)
@@ -409,7 +475,7 @@ export function writeMutationManifestReport({
       verified_reference_ledger_proven_keys: verifiedReferenceProof.proven_keys,
       full_context_ai_completion_required: Boolean(fullContextRequirement),
       full_context_ai_completion_proof: fullContextRequirement?.proof ?? null,
-      scope_blockers: evidenceScopeBlockers,
+      scope_blockers: effectiveScopeBlockers,
     },
     counts: {
       write_candidates: readyWriteRows.length,

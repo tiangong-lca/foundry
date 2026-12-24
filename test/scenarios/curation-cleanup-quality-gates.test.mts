@@ -21,6 +21,7 @@ import {
 } from "../fixtures/foundry-core.ts";
 import { writeContextPackFiles } from "../fixtures/full-context-fixtures.ts";
 import { writeCompletedIdentityPreflightIndex } from "../fixtures/identity-fixtures.ts";
+import { writeTypedV4DryRunFixture } from "../fixtures/typed-v4-evidence.ts";
 import {
   processRowWithInvalidAnnualSupply,
   processRowWithInvalidLocation,
@@ -681,45 +682,10 @@ test("output-only process exchanges require source exchange completeness trace",
     assert.equal(autoGate.json.status, "ready");
     assert.equal(autoGate.json.counts.action_items, 0);
 
-    const autoProgressJsonl = path.join(
-      sourceExchangeFixtureRoot,
-      "dry-run-auto",
-      "outputs",
-      "save-draft-rpc",
-      "progress.jsonl",
-    );
-    const autoFailuresJsonl = path.join(
-      sourceExchangeFixtureRoot,
-      "dry-run-auto",
-      "outputs",
-      "save-draft-rpc",
-      "failures.jsonl",
-    );
-    writeJsonLines(autoProgressJsonl, [
-      {
-        id: processId,
-        version: "00.00.001",
-        status: "prepared",
-        operation: "would_insert",
-      },
-    ]);
-    writeJsonLines(autoFailuresJsonl, []);
-    const autoDryRunReport = path.join(
-      sourceExchangeFixtureRoot,
-      "dry-run-auto",
-      "outputs",
-      "save-draft-rpc",
-      "summary.json",
-    );
-    writeJson(autoDryRunReport, {
-      status: "completed",
-      mode: "dry-run",
-      commit: false,
-      input_path: rel(autoCleanedRowsFile),
-      files: {
-        progress_jsonl: rel(autoProgressJsonl),
-        failures_jsonl: rel(autoFailuresJsonl),
-      },
+    const { dryRunReport: autoDryRunReport } = writeTypedV4DryRunFixture({
+      outDir: path.join(sourceExchangeFixtureRoot, "dry-run-auto"),
+      rowsFile: autoCleanedRowsFile,
+      datasetType: "process",
     });
     const autoManifest = runFoundry([
       "dataset-mutation-manifest",
@@ -950,45 +916,10 @@ test("output-only process exchanges require source exchange completeness trace",
     assert.equal(resolvedGate.json.status, "ready");
     assert.equal(resolvedGate.json.counts.action_items, 0);
 
-    const progressJsonl = path.join(
-      sourceExchangeFixtureRoot,
-      "dry-run",
-      "outputs",
-      "save-draft-rpc",
-      "progress.jsonl",
-    );
-    const failuresJsonl = path.join(
-      sourceExchangeFixtureRoot,
-      "dry-run",
-      "outputs",
-      "save-draft-rpc",
-      "failures.jsonl",
-    );
-    writeJsonLines(progressJsonl, [
-      {
-        id: processId,
-        version: "00.00.001",
-        status: "prepared",
-        operation: "would_insert",
-      },
-    ]);
-    writeJsonLines(failuresJsonl, []);
-    const dryRunReport = path.join(
-      sourceExchangeFixtureRoot,
-      "dry-run",
-      "outputs",
-      "save-draft-rpc",
-      "summary.json",
-    );
-    writeJson(dryRunReport, {
-      status: "completed",
-      mode: "dry-run",
-      commit: false,
-      input_path: rel(cleanedRowsFile),
-      files: {
-        progress_jsonl: rel(progressJsonl),
-        failures_jsonl: rel(failuresJsonl),
-      },
+    const { dryRunReport } = writeTypedV4DryRunFixture({
+      outDir: path.join(sourceExchangeFixtureRoot, "dry-run"),
+      rowsFile: cleanedRowsFile,
+      datasetType: "process",
     });
 
     const manifest = runFoundry([

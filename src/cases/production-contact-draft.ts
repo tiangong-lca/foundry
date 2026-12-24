@@ -2,48 +2,47 @@
 
 import { spawnSync } from "node:child_process";
 import { randomUUID as nodeRandomUUID } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { inside } from "../lib/foundry-runtime-cache.ts";
+import { readFoundryCliIdentityResult } from "../lib/foundry-runtime-identity.ts";
 import { parseFreshIntentBoundAuthReceipt, sha256Json } from "../lib/identity-preflight-proof.ts";
 import {
-  contactPayload,
-  contactRootProbe,
+  artifactInventory,
   containsSecretMaterial,
-  fileFact,
-  hardenTree,
+  fileFactFromBytes,
+  hasSecretInTree,
+  isDirectEntryModule,
+  readDiskJsonArtifact,
+  redactSecretsInTree,
+  renderProductionContactDraftHelp,
+  safeChildDiagnosticCode,
+  writeFailure,
+  writePrivateFile,
+  writePrivateJson,
+} from "./production-contact-draft-artifacts.ts";
+import {
+  cliContentDigest,
+  contactPayload,
   parseSingleJsonLine,
-  readChecks,
-  redactCredentialText,
-  requireDiskReport,
   safeChildCode,
   signalExitCode,
+  validateApprovedOwnershipContactGet,
   validateCommit,
   validateDryRun,
+  validatePostwriteUniqueVersion,
   validatePostwriteVerify,
-  validatePrewriteVerify,
+  validatePrewriteAbsentGet,
+  validatePrewriteAbsentVersions,
   validatePublicFlowRead,
   validateSelfDraftRead,
+  validateSelfOwnershipContactRead,
   validateValidationReport,
 } from "./production-contact-draft-reports.ts";
 import {
   CASE_SCHEMA,
   CHILD_TIMEOUT_MS,
-  FAILURE_SCHEMA,
   MAX_CHILD_OUTPUT_BYTES,
   ProductionContactDraftCaseError,
   RECEIPT_MAX_AGE_MS,
@@ -51,7 +50,9 @@ import {
   assertGitIgnoredCaseOutDir,
   assertPrivateParentInsideRepository,
   assertReceiptRuntime,
+  environmentOriginFromBaseUrl,
   fail,
+  hardenTree,
   normalizeOptions,
   parseProductionContactDraftCaseArgs,
   prepareRuntimeSnapshotForRunner,
@@ -86,98 +87,6 @@ export {
 
 function prepareRuntimeSnapshot(): ProductionContactDraftRuntimeEvidence {
   return prepareRuntimeSnapshotForRunner(import.meta.url);
-}
-
-function writePrivateFile(filePath: string, text: string, mode = 0o600): void {
-  const descriptor = openSync(filePath, "wx", mode);
-  try {
-    writeFileSync(descriptor, text, { encoding: "utf8" });
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-  if (process.platform !== "win32") chmodSync(filePath, mode);
-}
-
-function overwritePrivateFile(filePath: string, text: string): void {
-  const descriptor = openSync(filePath, "w", 0o600);
-  try {
-    writeFileSync(descriptor, text, { encoding: "utf8" });
-    fsyncSync(descriptor);
-  } finally {
-    closeSync(descriptor);
-  }
-  if (process.platform !== "win32") chmodSync(filePath, 0o600);
-}
-
-function writePrivateJson(filePath: string, value: unknown, mode = 0o600): void {
-  writePrivateFile(filePath, `${JSON.stringify(value, null, 2)}\n`, mode);
-}
-
-function redactSecrets(root: string, secrets: string[]): string[] {
-  if (!existsSync(root)) return [];
-  const changedPaths: string[] = [];
-  const visit = (directory: string): void => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) visit(entryPath);
-      else if (entry.isFile()) {
-        const text = readFileSync(entryPath).toString("utf8");
-        const redacted = redactCredentialText(text, secrets);
-        if (redacted !== text) {
-          overwritePrivateFile(entryPath, redacted);
-          changedPaths.push(entryPath);
-        }
-      }
-    }
-  };
-  visit(root);
-  return changedPaths.sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
-}
-
-function artifactInventory(root: string): ArtifactFact[] {
-  const facts: ArtifactFact[] = [];
-  const visit = (directory: string): void => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) visit(entryPath);
-      else if (
-        entry.isFile() &&
-        !["case-manifest.json", "case-failure.json"].includes(entry.name)
-      ) {
-        facts.push(fileFact(entryPath, root));
-      }
-    }
-  };
-  visit(root);
-  return facts.sort((left, right) =>
-    Buffer.compare(Buffer.from(left.path, "utf8"), Buffer.from(right.path, "utf8")),
-  );
-}
-
-function writeFailure(
-  outDir: string,
-  input: {
-    stage: string;
-    code: string;
-    mutationDispatchCount: number;
-    contactId: string | null;
-    runtimeCleanupErrorCode: string | null;
-    redactionErrorCode: string | null;
-  },
-): void {
-  if (!existsSync(outDir) || existsSync(path.join(outDir, "case-failure.json"))) return;
-  writePrivateJson(path.join(outDir, "case-failure.json"), {
-    schema: FAILURE_SCHEMA,
-    status: "failed",
-    stage: input.stage,
-    error_code: input.code,
-    mutation_dispatch_count: input.mutationDispatchCount,
-    contact_id: input.contactId,
-    runtime_cleanup_error_code: input.runtimeCleanupErrorCode,
-    redaction_error_code: input.redactionErrorCode,
-    automatic_retry_performed: false,
-  });
 }
 
 export async function runProductionContactDraftCase(
@@ -217,10 +126,12 @@ export async function runProductionContactDraftCase(
     ((command: string, args: string[], spawnOptions: ProductionContactDraftSpawn["options"]) =>
       spawnSync(command, args, spawnOptions));
   const stages: StageEvidence[] = [];
+  const pinnedEvidence = new Map<string, Buffer>();
   let stage = "prepare";
   let mutationDispatchCount = 0;
   let contactId: string | null = null;
   let secrets: string[] = [];
+  let secretMaterialDetected = false;
 
   try {
     const outParent = path.dirname(options.outDir);
@@ -253,29 +164,47 @@ export async function runProductionContactDraftCase(
     const cleanCwd = path.join(options.outDir, "clean-cwd");
     mkdirSync(cleanCwd, { recursive: false, mode: 0o700 });
     if (process.platform !== "win32") chmodSync(cleanCwd, 0o700);
+    const cliHome = path.join(options.outDir, "cli-home");
+    mkdirSync(cliHome, { recursive: false, mode: 0o700 });
+    if (process.platform !== "win32") chmodSync(cliHome, 0o700);
     if (existsSync(path.join(cleanCwd, ".env"))) {
       return fail("Production case cwd contains .env.", "CASE_CWD_UNSAFE", 2);
     }
 
+    const pinPrivateFile = (filePath: string, text: string, mode = 0o600): Buffer => {
+      writePrivateFile(filePath, text, mode);
+      const bytes = Buffer.from(text, "utf8");
+      pinnedEvidence.set(filePath, bytes);
+      return bytes;
+    };
+    const pinPrivateJson = (filePath: string, value: unknown, mode = 0o600): Buffer =>
+      pinPrivateFile(filePath, `${JSON.stringify(value, null, 2)}\n`, mode);
+    const assertPinnedEvidenceImmutable = (): void => {
+      for (const [filePath, expectedBytes] of pinnedEvidence.entries()) {
+        if (!readRegularFile(filePath).equals(expectedBytes)) {
+          fail(
+            "The candidate bytes changed before mutation dispatch or manifest sealing.",
+            "CASE_CANDIDATE_ARTIFACT_DRIFT",
+          );
+        }
+      }
+    };
+
     contactId = assertCanonicalUuid((deps.randomUUID ?? nodeRandomUUID)(), "Generated contact id");
-    const candidate = contactPayload(contactId, now());
-    const candidatePath = path.join(options.outDir, "contact.jsonl");
-    const candidateText = `${JSON.stringify(candidate)}\n`;
-    const candidateBytes = Buffer.from(candidateText, "utf8");
-    writePrivateFile(candidatePath, candidateText);
-    const rootProbePath = path.join(options.outDir, "contact-root-probe.jsonl");
-    writePrivateFile(rootProbePath, `${JSON.stringify(contactRootProbe(contactId))}\n`);
-    chmodSync(candidatePath, 0o400);
-    chmodSync(rootProbePath, 0o400);
-    const candidatePayloadSha256 = sha256Json(candidate);
+    const executionTime = now();
 
     const invoke = (
       stageName: string,
       argv: string[],
       env: NodeJS.ProcessEnv,
       diskReportPath: string | null,
-      markMutationDispatch = false,
-    ): JsonRecord => {
+      optionsForInvoke: {
+        markMutationDispatch?: boolean;
+        allowedExitCodes?: readonly number[];
+        stdinText?: string;
+      } = {},
+    ): { report: JsonRecord; diskReport: JsonRecord | null; diskFact: ArtifactFact | null } => {
+      const { markMutationDispatch = false, allowedExitCodes = [0], stdinText } = optionsForInvoke;
       stage = stageName;
       if (diskReportPath && existsSync(diskReportPath)) {
         return fail(`Refusing stale report path at ${stageName}.`, "CASE_STALE_ARTIFACT");
@@ -283,6 +212,7 @@ export async function runProductionContactDraftCase(
       const spawnOptions: ProductionContactDraftSpawn["options"] = {
         cwd: cleanCwd,
         env,
+        ...(stdinText !== undefined ? { input: stdinText } : {}),
         shell: false,
         encoding: "utf8",
         maxBuffer: MAX_CHILD_OUTPUT_BYTES,
@@ -299,37 +229,42 @@ export async function runProductionContactDraftCase(
       try {
         child = spawnImpl(process.execPath, [runtime.entrypoint, ...argv], spawnOptions);
       } catch {
+        return fail(`CLI spawn failed at ${stageName}.`, "CASE_CHILD_SPAWN_FAILED");
+      }
+      const stdout = typeof child.stdout === "string" ? child.stdout : "";
+      const stderr = typeof child.stderr === "string" ? child.stderr : "";
+      let secretInTree = false;
+      try {
+        secretInTree = hasSecretInTree(options.outDir, secrets);
+      } catch {
         return fail(
-          stageName === "commit-contact-draft" && mutationDispatchCount > 0
-            ? `CLI failed at ${stageName} with an ambiguous mutation outcome.`
-            : `CLI spawn failed at ${stageName}.`,
-          stageName === "commit-contact-draft" && mutationDispatchCount > 0
-            ? "CASE_MUTATION_OUTCOME_AMBIGUOUS"
-            : "CASE_CHILD_SPAWN_FAILED",
-          stageName === "commit-contact-draft" && mutationDispatchCount > 0 ? 70 : 1,
+          `Artifact secret inspection failed at ${stageName}.`,
+          "CASE_ARTIFACT_INSPECTION_FAILED",
+        );
+      }
+      if (
+        containsSecretMaterial(stdout, secrets) ||
+        containsSecretMaterial(stderr, secrets) ||
+        secretInTree
+      ) {
+        secretMaterialDetected = true;
+        return fail(
+          "Secret material was detected in production case child output or artifacts.",
+          "CASE_SECRET_MATERIAL_DETECTED",
         );
       }
       try {
         runtime.verifyCurrent();
       } catch {
-        return fail(
-          stageName === "commit-contact-draft" && mutationDispatchCount > 0
-            ? `CLI failed at ${stageName} with an ambiguous mutation outcome.`
-            : `Runtime evidence drifted at ${stageName}.`,
-          stageName === "commit-contact-draft" && mutationDispatchCount > 0
-            ? "CASE_MUTATION_OUTCOME_AMBIGUOUS"
-            : "CASE_RUNTIME_DRIFT",
-          stageName === "commit-contact-draft" && mutationDispatchCount > 0 ? 70 : 1,
-        );
+        return fail(`Runtime evidence drifted at ${stageName}.`, "CASE_RUNTIME_DRIFT");
       }
-      if (child.error || child.status !== 0 || child.signal !== null || child.stderr !== "") {
-        if (stageName === "commit-contact-draft" && mutationDispatchCount > 0) {
-          return fail(
-            `CLI failed at ${stageName} with an ambiguous mutation outcome.`,
-            "CASE_MUTATION_OUTCOME_AMBIGUOUS",
-            70,
-          );
-        }
+      if (
+        child.error ||
+        child.status === null ||
+        !allowedExitCodes.includes(child.status) ||
+        child.signal !== null ||
+        stderr !== ""
+      ) {
         if (child.signal) {
           return fail(
             `CLI was cancelled at ${stageName}.`,
@@ -339,76 +274,55 @@ export async function runProductionContactDraftCase(
         }
         return fail(
           `CLI failed at ${stageName}.`,
-          child.error ? "CASE_CHILD_SPAWN_FAILED" : safeChildCode(child.stderr),
+          child.error ? "CASE_CHILD_SPAWN_FAILED" : safeChildCode(stdout, stderr),
+          1,
+          child.error ? null : safeChildDiagnosticCode(stdout),
         );
       }
-      if (
-        containsSecretMaterial(child.stdout, secrets) ||
-        containsSecretMaterial(child.stderr, secrets)
-      ) {
-        return fail(
-          "Secret material was detected in production case child output.",
-          "CASE_SECRET_MATERIAL_DETECTED",
-        );
-      }
-      const report = parseSingleJsonLine(child.stdout, stageName);
-      const diskFact = diskReportPath ? requireDiskReport(diskReportPath, report, stageName) : null;
-      if (diskReportPath && containsSecretMaterial(readFileSync(diskReportPath, "utf8"), secrets)) {
-        return fail(
-          "Secret material was detected in a production case disk report.",
-          "CASE_SECRET_MATERIAL_DETECTED",
-        );
-      }
+      const report = parseSingleJsonLine(stdout, stageName);
+      const disk = diskReportPath ? readDiskJsonArtifact(diskReportPath, stageName) : null;
+      if (diskReportPath && disk) pinnedEvidence.set(diskReportPath, disk.bytes);
       stages.push({
         stage: stageName,
         argv,
         argv_sha256: sha256Json(argv),
         report_sha256: sha256Json(report),
-        disk_report_sha256: diskFact?.sha256 ?? null,
+        disk_report_sha256: disk?.fact.sha256 ?? null,
         status: token(report.status),
       });
-      return report;
+      return { report, diskReport: disk?.value ?? null, diskFact: disk?.fact ?? null };
     };
 
-    const offlineEnv = systemEnv(processEnv);
-    const validateDir = path.join(options.outDir, "offline-validate");
-    const validation = invoke(
+    const offlineEnv = { ...systemEnv(processEnv), HOME: cliHome };
+    const offlineValidateDir = path.join(options.outDir, "offline-validate");
+    mkdirSync(offlineValidateDir, { recursive: false, mode: 0o700 });
+    const offlineTemplate = contactPayload(contactId, executionTime);
+    const offlineTemplatePath = path.join(offlineValidateDir, "offline-candidate.json");
+    pinPrivateFile(offlineTemplatePath, `${JSON.stringify(offlineTemplate, null, 2)}\n`);
+    chmodSync(offlineTemplatePath, 0o400);
+    const offlineValidationReportPath = path.join(offlineValidateDir, "validation-report.json");
+    const offlineValidation = invoke(
       "offline-validate",
       [
         "dataset",
+        "contact",
         "validate",
         "--input",
-        candidatePath,
-        "--type",
-        "contact",
-        "--out-dir",
-        validateDir,
+        offlineTemplatePath,
+        "--output",
+        offlineValidationReportPath,
         "--json",
       ],
       offlineEnv,
-      path.join(validateDir, "outputs", "validation-report.json"),
+      offlineValidationReportPath,
     );
-    validateValidationReport(validation, candidatePath);
-
-    const dryRunDir = path.join(options.outDir, "offline-save-draft-dry-run");
-    const dryRun = invoke(
-      "offline-save-draft-dry-run",
-      [
-        "dataset",
-        "save-draft",
-        "--input",
-        candidatePath,
-        "--type",
-        "contact",
-        "--out-dir",
-        dryRunDir,
-        "--dry-run",
-        "--json",
-      ],
-      offlineEnv,
-      path.join(dryRunDir, "outputs", "dataset-save-draft", "summary.json"),
+    validateValidationReport(
+      offlineValidation.report,
+      offlineValidation.diskReport!,
+      contactId,
+      sha256Json(offlineTemplate),
+      cliContentDigest(offlineTemplate),
     );
-    validateDryRun(dryRun, candidatePath);
 
     stage = "load-production-env";
     const caseEnv = readCaseEnv(options.envFile, root);
@@ -416,7 +330,8 @@ export async function runProductionContactDraftCase(
     if (projectRefFromBaseUrl(caseEnv.TIANGONG_LCA_API_BASE_URL) !== options.expectedProjectRef) {
       return fail("Production env project does not match intent.", "CASE_PROJECT_MISMATCH", 2);
     }
-    const authenticatedEnv = remoteEnv(processEnv, caseEnv);
+    const expectedEnvironment = environmentOriginFromBaseUrl(caseEnv.TIANGONG_LCA_API_BASE_URL);
+    const authenticatedEnv = remoteEnv(processEnv, caseEnv, cliHome);
 
     const authArgv = [
       "auth",
@@ -427,33 +342,94 @@ export async function runProductionContactDraftCase(
       options.expectedUserId,
       "--json",
     ];
-    const firstReceiptValue = invoke("identity-before-reads", authArgv, authenticatedEnv, null);
-    const firstReceipt = parseFreshIntentBoundAuthReceipt(firstReceiptValue, {
-      nowMs: now().getTime(),
-      maxAgeMs: RECEIPT_MAX_AGE_MS,
-      expectedProjectRef: options.expectedProjectRef,
-      expectedUserId: options.expectedUserId,
-    });
-    assertReceiptRuntime(firstReceipt, runtime);
+    const readAuthReceipt = (stageName: string) => {
+      const { report } = invoke(stageName, authArgv, authenticatedEnv, null);
+      let rawReceipt: unknown;
+      try {
+        rawReceipt = readFoundryCliIdentityResult(
+          JSON.stringify(report),
+          runtime.cliPackageVersion,
+        );
+      } catch {
+        return fail("Identity receipt envelope was invalid.", "CASE_RECEIPT_INVALID");
+      }
+      const parsed = parseFreshIntentBoundAuthReceipt(rawReceipt, {
+        nowMs: now().getTime(),
+        maxAgeMs: RECEIPT_MAX_AGE_MS,
+        expectedProjectRef: options.expectedProjectRef,
+        expectedUserId: options.expectedUserId,
+      });
+      assertReceiptRuntime(parsed, runtime);
+      return parsed;
+    };
+
+    const firstReceipt = readAuthReceipt("identity-before-reads");
     const firstReceiptPath = path.join(options.outDir, "identity-receipt-before-reads.json");
-    writePrivateJson(firstReceiptPath, firstReceipt);
+    pinPrivateJson(firstReceiptPath, firstReceipt);
+    chmodSync(firstReceiptPath, 0o400);
 
     const publicRead = invoke(
       "public-flow-read",
-      ["flow", "list", "--state-code", "100", "--limit", "1", "--json"],
+      ["dataset", "flow", "list", "--state", "100", "--limit", "1", "--json"],
       authenticatedEnv,
       null,
     );
-    validatePublicFlowRead(publicRead);
+    validatePublicFlowRead(publicRead.report, expectedEnvironment);
+
+    const ownershipContact = caseEnv.ownershipContact
+      ? validateApprovedOwnershipContactGet(
+          invoke(
+            "ownership-contact-read",
+            [
+              "dataset",
+              "contact",
+              "get",
+              "--id",
+              caseEnv.ownershipContact.id,
+              "--version",
+              caseEnv.ownershipContact.version,
+              "--json",
+            ],
+            authenticatedEnv,
+            null,
+          ).report,
+          expectedEnvironment,
+          caseEnv.ownershipContact,
+          options.expectedUserId,
+          contactId,
+        )
+      : validateSelfOwnershipContactRead(
+          invoke(
+            "self-ownership-contact-read",
+            [
+              "dataset",
+              "contact",
+              "list",
+              "--owner",
+              options.expectedUserId,
+              "--state",
+              "0",
+              "--limit",
+              "1",
+              "--json",
+            ],
+            authenticatedEnv,
+            null,
+          ).report,
+          options.expectedUserId,
+          expectedEnvironment,
+          contactId,
+        );
 
     const selfDraftRead = invoke(
       "self-process-draft-read",
       [
+        "dataset",
         "process",
         "list",
-        "--user-id",
+        "--owner",
         options.expectedUserId,
-        "--state-code",
+        "--state",
         "0",
         "--limit",
         "1",
@@ -462,120 +438,184 @@ export async function runProductionContactDraftCase(
       authenticatedEnv,
       null,
     );
-    validateSelfDraftRead(selfDraftRead, options.expectedUserId);
+    validateSelfDraftRead(selfDraftRead.report, options.expectedUserId, expectedEnvironment);
 
-    const prewriteDir = path.join(options.outDir, "prewrite-verify");
-    const prewrite = invoke(
-      "prewrite-verify",
+    const candidate = contactPayload(contactId, executionTime, ownershipContact);
+    const candidatePath = path.join(options.outDir, "contact.json");
+    const candidateText = `${JSON.stringify(candidate, null, 2)}\n`;
+    pinPrivateFile(candidatePath, candidateText);
+    chmodSync(candidatePath, 0o400);
+    const candidatePayloadSha256 = sha256Json(candidate);
+    const candidateContentDigest = cliContentDigest(candidate);
+
+    const finalValidateDir = path.join(options.outDir, "offline-validate-final");
+    mkdirSync(finalValidateDir, { recursive: false, mode: 0o700 });
+    const finalValidationReportPath = path.join(finalValidateDir, "validation-report.json");
+    const finalValidation = invoke(
+      "offline-validate-final",
       [
         "dataset",
-        "verify-remote",
+        "contact",
+        "validate",
         "--input",
-        rootProbePath,
-        "--out-dir",
-        prewriteDir,
-        "--root-policy",
-        "candidate",
+        candidatePath,
+        "--output",
+        finalValidationReportPath,
         "--json",
       ],
-      authenticatedEnv,
-      path.join(prewriteDir, "outputs", "remote-verification-report.json"),
+      offlineEnv,
+      finalValidationReportPath,
     );
-    validatePrewriteVerify(
-      prewrite,
-      readChecks(path.join(prewriteDir, "outputs", "remote-verification.jsonl")),
-      rootProbePath,
+    validateValidationReport(
+      finalValidation.report,
+      finalValidation.diskReport!,
       contactId,
+      candidatePayloadSha256,
+      candidateContentDigest,
     );
 
-    const secondReceiptValue = invoke("identity-before-write", authArgv, authenticatedEnv, null);
-    const secondReceipt = parseFreshIntentBoundAuthReceipt(secondReceiptValue, {
-      nowMs: now().getTime(),
-      maxAgeMs: RECEIPT_MAX_AGE_MS,
-      expectedProjectRef: options.expectedProjectRef,
-      expectedUserId: options.expectedUserId,
+    const prewriteGet = invoke(
+      "prewrite-absent-get",
+      ["dataset", "contact", "get", "--id", contactId, "--version", "00.00.001", "--json"],
+      authenticatedEnv,
+      null,
+      { allowedExitCodes: [1] },
+    );
+    validatePrewriteAbsentGet(prewriteGet.report, contactId, expectedEnvironment);
+
+    const prewriteVersions = invoke(
+      "prewrite-absent-versions",
+      ["dataset", "contact", "versions", "--id", contactId, "--limit", "1", "--json"],
+      authenticatedEnv,
+      null,
+    );
+    validatePrewriteAbsentVersions(prewriteVersions.report, contactId, expectedEnvironment);
+
+    const requestId = sha256Json({
+      schema: CASE_SCHEMA,
+      contact_id: contactId,
+      version: "00.00.001",
+      project_ref: options.expectedProjectRef,
+      user_id: options.expectedUserId,
+      payload_sha256: candidatePayloadSha256,
     });
-    assertReceiptRuntime(secondReceipt, runtime);
+    const createRequest = {
+      id: contactId,
+      version: "00.00.001",
+      content: candidate,
+      requestId,
+      expectedActor: options.expectedUserId,
+      expectedEnvironment,
+    };
+    const createRequestPath = path.join(options.outDir, "contact-create-request.json");
+    const createRequestText = `${JSON.stringify(createRequest, null, 2)}\n`;
+    pinPrivateFile(createRequestPath, createRequestText);
+    chmodSync(createRequestPath, 0o400);
+
+    const dryRun = invoke(
+      "prewrite-create-dry-run",
+      ["dataset", "contact", "create", "--input", "-", "--dry-run", "--json"],
+      authenticatedEnv,
+      null,
+      { stdinText: createRequestText },
+    );
+    validateDryRun(
+      dryRun.report,
+      contactId,
+      options.expectedUserId,
+      expectedEnvironment,
+      requestId,
+      candidateContentDigest,
+    );
+
+    const secondReceipt = readAuthReceipt("identity-before-write");
     if (Date.parse(secondReceipt.captured_at_utc) < Date.parse(firstReceipt.captured_at_utc)) {
       return fail("Write receipt predates the read receipt.", "CASE_RECEIPT_ORDER_INVALID");
     }
     const secondReceiptPath = path.join(options.outDir, "identity-receipt-before-write.json");
-    writePrivateJson(secondReceiptPath, secondReceipt);
+    pinPrivateJson(secondReceiptPath, secondReceipt);
+    chmodSync(secondReceiptPath, 0o400);
 
-    const commitDir = path.join(options.outDir, "commit-contact-draft");
-    const currentCandidateBytes = readRegularFile(candidatePath);
-    if (!currentCandidateBytes.equals(candidateBytes)) {
-      return fail(
-        "The candidate bytes changed before mutation dispatch.",
-        "CASE_CANDIDATE_ARTIFACT_DRIFT",
-      );
-    }
+    assertPinnedEvidenceImmutable();
     const commit = invoke(
       "commit-contact-draft",
-      [
-        "dataset",
-        "save-draft",
-        "--input",
-        candidatePath,
-        "--type",
-        "contact",
-        "--out-dir",
-        commitDir,
-        "--commit",
-        "--json",
-      ],
+      ["dataset", "contact", "create", "--input", "-", "--json"],
       authenticatedEnv,
-      path.join(commitDir, "outputs", "dataset-save-draft", "summary.json"),
-      true,
+      null,
+      { markMutationDispatch: true, stdinText: createRequestText },
     );
-    validateCommit(commit, candidatePath, contactId);
+    validateCommit(
+      commit.report,
+      contactId,
+      options.expectedUserId,
+      expectedEnvironment,
+      requestId,
+      candidateContentDigest,
+    );
 
     const postwriteDir = path.join(options.outDir, "postwrite-verify");
+    mkdirSync(postwriteDir, { recursive: false, mode: 0o700 });
+    const postwriteReadbackPath = path.join(postwriteDir, "contact-readback.json");
     const postwrite = invoke(
       "postwrite-verify",
       [
         "dataset",
-        "verify-remote",
-        "--input",
-        candidatePath,
-        "--out-dir",
-        postwriteDir,
-        "--root-policy",
-        "candidate",
-        "--compare-root-payload",
-        "--target-user-id",
-        options.expectedUserId,
-        "--state-code",
-        "0",
+        "contact",
+        "get",
+        "--id",
+        contactId,
+        "--version",
+        "00.00.001",
+        "--output",
+        postwriteReadbackPath,
         "--json",
       ],
       authenticatedEnv,
-      path.join(postwriteDir, "outputs", "remote-verification-report.json"),
+      postwriteReadbackPath,
     );
     validatePostwriteVerify(
-      postwrite,
-      readChecks(path.join(postwriteDir, "outputs", "remote-verification.jsonl")),
-      candidatePath,
+      postwrite.report,
+      postwrite.diskReport!,
+      postwrite.diskFact!,
+      postwriteReadbackPath,
+      expectedEnvironment,
       contactId,
       options.expectedUserId,
       candidatePayloadSha256,
     );
+    const postwriteVersions = invoke(
+      "postwrite-versions",
+      ["dataset", "contact", "versions", "--id", contactId, "--limit", "2", "--json"],
+      authenticatedEnv,
+      null,
+    );
+    validatePostwriteUniqueVersion(
+      postwriteVersions.report,
+      contactId,
+      options.expectedUserId,
+      expectedEnvironment,
+    );
+    assertPinnedEvidenceImmutable();
 
     cleanup();
     if (runtimeCleanupErrorCode) {
       return fail("The private runtime snapshot could not be cleaned up.", runtimeCleanupErrorCode);
     }
-    const redactedPaths = redactSecrets(options.outDir, secrets);
+    const redactedPaths = redactSecretsInTree(options.outDir, secrets);
     if (redactedPaths.length > 0) {
+      secretMaterialDetected = true;
       return fail(
         "Secret material was detected in persisted production case artifacts.",
         "CASE_SECRET_MATERIAL_DETECTED",
       );
     }
     hardenTree(options.outDir);
-    const candidateFact = fileFact(candidatePath, options.outDir);
-    const firstReceiptFact = fileFact(firstReceiptPath, options.outDir);
-    const secondReceiptFact = fileFact(secondReceiptPath, options.outDir);
+    assertPinnedEvidenceImmutable();
+    const pinnedFact = (filePath: string) =>
+      fileFactFromBytes(filePath, options.outDir, pinnedEvidence.get(filePath)!);
+    const candidateFact = pinnedFact(candidatePath);
+    const firstReceiptFact = pinnedFact(firstReceiptPath);
+    const secondReceiptFact = pinnedFact(secondReceiptPath);
     const scope: ManifestScope = {
       schema: CASE_SCHEMA,
       status: "passed",
@@ -622,7 +662,12 @@ export async function runProductionContactDraftCase(
     const manifest = { ...scope, manifest_scope_sha256: sha256Json(scope) };
     writePrivateJson(path.join(options.outDir, "case-manifest.json"), manifest, 0o400);
     if (process.platform !== "win32") {
-      for (const immutable of [candidatePath, firstReceiptPath, secondReceiptPath]) {
+      for (const immutable of [
+        candidatePath,
+        createRequestPath,
+        firstReceiptPath,
+        secondReceiptPath,
+      ]) {
         chmodSync(immutable, 0o400);
       }
     }
@@ -631,39 +676,59 @@ export async function runProductionContactDraftCase(
     cleanup();
     let redactionErrorCode: string | null = null;
     try {
-      redactSecrets(options.outDir, secrets);
+      redactSecretsInTree(options.outDir, secrets);
     } catch {
       redactionErrorCode = "CASE_SECRET_REDACTION_FAILED";
     }
-    const code =
+    const diagnosticCode =
       error instanceof ProductionContactDraftCaseError ? error.code : "CASE_UNEXPECTED_FAILURE";
-    writeFailure(options.outDir, {
-      stage,
-      code,
-      mutationDispatchCount,
-      contactId,
-      runtimeCleanupErrorCode,
-      redactionErrorCode,
-    });
-    hardenTree(options.outDir);
+    const childDiagnosticCode =
+      error instanceof ProductionContactDraftCaseError ? error.childDiagnosticCode : null;
+    const postDispatch = mutationDispatchCount > 0;
+    const code = postDispatch ? "CASE_MUTATION_OUTCOME_AMBIGUOUS" : diagnosticCode;
+    try {
+      writeFailure(options.outDir, {
+        stage,
+        code,
+        diagnosticCode: postDispatch ? diagnosticCode : null,
+        childDiagnosticCode,
+        mutationDispatchCount,
+        contactId,
+        runtimeCleanupErrorCode,
+        redactionErrorCode,
+        secretMaterialDetected,
+      });
+    } catch {
+      // Preserve the primary failure/ambiguity exception if failure artifact persistence fails.
+    }
+    try {
+      hardenTree(options.outDir);
+    } catch {
+      // Preserve the primary failure/ambiguity exception if final tree hardening fails.
+    }
+    if (
+      postDispatch &&
+      !(
+        error instanceof ProductionContactDraftCaseError &&
+        error.code === "CASE_MUTATION_OUTCOME_AMBIGUOUS" &&
+        error.exitCode === 70
+      )
+    ) {
+      throw new ProductionContactDraftCaseError(
+        `Production case failed after mutation dispatch at ${stage} (${diagnosticCode}).`,
+        "CASE_MUTATION_OUTCOME_AMBIGUOUS",
+        70,
+      );
+    }
     throw error;
   } finally {
     cleanup();
   }
 }
 
-function renderHelp(): string {
-  return `Usage:
-  pnpm case:production:contact-draft -- --env-file <ignored-.env> --expected-project-ref <ref> --expected-user-id <uuid> --out-dir <new-private-dir>
-
-This explicit case runs offline validation, bounded production reads, one owner-draft contact write,
-and an exact owner/state/payload readback. It is POSIX-only, requires an owner-private env file plus
-a repository-local git-ignored output without symlink parents, is not part of ordinary CI, and never retries a write.`;
-}
-
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   if (argv.includes("--help") || argv.includes("-h")) {
-    process.stdout.write(`${renderHelp()}\n`);
+    process.stdout.write(`${renderProductionContactDraftHelp()}\n`);
     return 0;
   }
   try {
@@ -682,28 +747,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 }
 
-function isDirectEntry(importMetaUrl: string, argv1: string | undefined): boolean {
-  if (!argv1) return false;
-  let invokedPath = path.resolve(argv1);
-  let modulePath = fileURLToPath(importMetaUrl);
-  try {
-    invokedPath = realpathSync(invokedPath);
-  } catch {
-    // A missing invoked path cannot be the loaded module.
-  }
-  try {
-    modulePath = realpathSync(modulePath);
-  } catch {
-    // Keep the canonical URL path when a test virtualizes the module.
-  }
-  return pathToFileURL(invokedPath).href === pathToFileURL(modulePath).href;
-}
-
 export const __testInternals = {
   contactPayload,
-  contactRootProbe,
   prepareRuntimeSnapshot,
   signalExitCode,
 };
 
-if (isDirectEntry(import.meta.url, process.argv[1])) process.exitCode = await main();
+if (isDirectEntryModule(import.meta.url, process.argv[1])) process.exitCode = await main();

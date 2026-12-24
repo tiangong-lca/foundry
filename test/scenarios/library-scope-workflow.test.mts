@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { createFileArtifactFact, createFoundryCommandSpec } from "@tiangong-lca/cli/command-spec";
+import { createHash } from "node:crypto";
 import {
   createFoundryRuntimeUtils,
   resolveInstalledTiangongLcaCliPackage,
@@ -14,7 +15,9 @@ import {
   firstTidasSchemaDir,
   tidasSchemaPath,
 } from "../../src/lib/import-curation/internal/context-inputs.ts";
+import { canonicalPayloadSha256 } from "../../src/lib/post-write-root-proof.ts";
 import type { FixtureRecord } from "../fixtures/foundry-core.ts";
+import { createQualifiedRetainedLegacyCliStub } from "../fixtures/retained-cli-stub.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const fixtureRoot = path.join(repoRoot, "tmp", "library-scope-workflow-test");
@@ -745,29 +748,56 @@ test("process scope runner plans only ready scopes and keeps blocked scopes out 
   ]);
 });
 
-test("process scope runner executes scope-provided artifact-bound specs in commit mode", () => {
+test("process scope runner executes qualified artifact-bound specs with exact readback proof and rejects unrecognized commands", () => {
   const { processBundlesDir } = createLibraryFixture();
   const runRoot = path.join(fixtureRoot, "run", "scope-commit");
   const resolutionPath = path.join(runRoot, "library-resolution.json");
   const scopeFile = path.join(runRoot, "ready-scope-with-commands.jsonl");
+  const badScopeFile = path.join(runRoot, "ready-scope-node-e.jsonl");
   const scopeRowsArtifact = path.join(runRoot, "scope-rows.jsonl");
-  writeJsonLines(scopeRowsArtifact, [{ process_id: ids.p1, status: "ready" }]);
+  const procRow = processPayload({
+    id: ids.p1,
+    name: "Ready scope process",
+    exchanges: [
+      {
+        direction: "Output",
+        amount: "1",
+        flowId: ids.pf1,
+        shortDescription: "Product flow",
+      },
+    ],
+  });
+  writeJsonLines(scopeRowsArtifact, [procRow]);
+  const procSha = canonicalPayloadSha256(procRow);
+  const inputSha = createHash("sha256").update(fs.readFileSync(scopeRowsArtifact)).digest("hex");
+  const targetUserId = "c536ee37-64ab-427b-b7e3-4e2bb4fdffb7";
   const binding = {
     artifacts: [
       createFileArtifactFact({
-        role: "scope_rows",
+        role: "final_rows",
         path: rel(scopeRowsArtifact),
         filePath: scopeRowsArtifact,
       }),
     ],
   };
+  const readyScopesPath = path.join(runRoot, "ready-scopes.jsonl");
+  writeJsonLines(readyScopesPath, [
+    {
+      process_id: ids.p1,
+      process_version: "00.00.001",
+      state: "ready",
+      rewritten_process_file: rel(scopeRowsArtifact),
+    },
+  ]);
   writeJson(resolutionPath, {
     schema_version: 1,
     status: "completed",
     ready_scope_ids: [ids.p1],
-    files: {},
+    files: { ready_scopes: rel(readyScopesPath) },
   });
-  writeJsonLines(scopeFile, [
+
+  // Unrecognized node -e commands must be rejected in production commit mode
+  writeJsonLines(badScopeFile, [
     {
       process_id: ids.p1,
       process_version: "00.00.001",
@@ -784,18 +814,226 @@ test("process scope runner executes scope-provided artifact-bound specs in commi
       }),
     },
   ]);
-  const report = runFoundry([
-    "dataset-process-scope-run",
-    "--process-bundles-dir",
-    processBundlesDir,
-    "--library-resolution",
-    resolutionPath,
-    "--scope-file",
-    scopeFile,
-    "--commit",
-    "--out-dir",
-    runRoot,
+  const rejectedReport = runFoundry(
+    [
+      "dataset-process-scope-run",
+      "--process-bundles-dir",
+      processBundlesDir,
+      "--library-resolution",
+      resolutionPath,
+      "--scope-file",
+      badScopeFile,
+      "--commit",
+      "--out-dir",
+      path.join(runRoot, "rejected-node-e"),
+    ],
+    1,
+  );
+  assert.equal(rejectedReport.counts.verified, 0);
+
+  // Qualified retained 0.1.28 CLI stub producing a real fresh commit report and exact-root remote verification report succeeds
+  const retainedBin = createQualifiedRetainedLegacyCliStub(path.join(runRoot, "retained-cli"));
+  fs.writeFileSync(
+    retainedBin,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const argv = process.argv.slice(2);
+if (argv[0] === "dataset" && argv[1] === "save-draft") {
+  const outIdx = argv.indexOf("--out-dir");
+  const outDir = path.resolve(argv[outIdx + 1], "outputs", "dataset-save-draft");
+  fs.mkdirSync(outDir, { recursive: true });
+  const summaryPath = path.join(outDir, "summary.json");
+  const summary = {
+    status: "completed",
+    mode: "commit",
+    commit: true,
+    input_path: ${JSON.stringify(scopeRowsArtifact)},
+    input_sha256: ${JSON.stringify(inputSha)},
+    target_user_id: ${JSON.stringify(targetUserId)},
+    state_code: 0,
+    counts: { selected: 1, executed: 1, failed: 0 },
+  };
+  fs.writeFileSync(summaryPath, JSON.stringify(summary));
+  console.log(JSON.stringify(summary));
+  process.exit(0);
+}
+if (argv[0] === "dataset" && argv[1] === "verify-remote") {
+  const outIdx = argv.indexOf("--out-dir");
+  const outDir = path.resolve(argv[outIdx + 1], "outputs");
+  fs.mkdirSync(outDir, { recursive: true });
+  const checksPath = path.join(outDir, "remote-verification.jsonl");
+  const reportPath = path.join(outDir, "remote-verification-report.json");
+  fs.writeFileSync(checksPath, JSON.stringify({
+    role: "root",
+    table: "processes",
+    id: ${JSON.stringify(ids.p1)},
+    version: "00.00.001",
+    row_index: 0,
+    path: "/processDataSet#readback",
+    status: "ok",
+    local_payload_sha256: ${JSON.stringify(procSha)},
+    remote_payload_sha256: ${JSON.stringify(procSha)},
+    remote_user_id: ${JSON.stringify(targetUserId)},
+    remote_state_code: 0,
+  }) + "\\n");
+  fs.writeFileSync(reportPath, JSON.stringify({
+    status: "passed_remote_verification",
+    generated_at_utc: new Date().toISOString(),
+    input_path: ${JSON.stringify(scopeRowsArtifact)},
+    input_sha256: ${JSON.stringify(inputSha)},
+    compare_root_payload: true,
+    target_user_id: ${JSON.stringify(targetUserId)},
+    state_code: 0,
+    counts: { rows: 1, blockers: 0, root_readback_checks: 1, root_payload_mismatches: 0 },
+    blockers: [],
+    files: { report: reportPath, checks: checksPath },
+  }));
+  console.log(JSON.stringify({ status: "passed_remote_verification" }));
+  process.exit(0);
+}
+process.exit(1);
+`,
+    { mode: 0o755 },
+  );
+  const commitOutDir = path.join(runRoot, "commit-out");
+  const verifyOutDir = path.join(runRoot, "verify-out");
+  const scopeCommitSpec = createFoundryCommandSpec({
+    executable: process.execPath,
+    argv: [
+      retainedBin,
+      "dataset",
+      "save-draft",
+      "--type",
+      "process",
+      "--input",
+      rel(scopeRowsArtifact),
+      "--out-dir",
+      rel(path.join(commitOutDir, "process-save-draft")),
+      "--target-user-id",
+      targetUserId,
+      "--commit",
+    ],
+    binding,
+  });
+  const scopeVerifySpec = createFoundryCommandSpec({
+    executable: process.execPath,
+    argv: [
+      retainedBin,
+      "dataset",
+      "verify-remote",
+      "--input",
+      rel(scopeRowsArtifact),
+      "--out-dir",
+      rel(verifyOutDir),
+      "--target-user-id",
+      targetUserId,
+      "--state-code",
+      "0",
+      "--compare-root-payload",
+    ],
+    binding,
+  });
+  const scopeFinalizePath = path.join(runRoot, "finalize.json");
+  const scopeManifestPath = path.join(runRoot, "mutation-manifest.json");
+  const scopeHandoffPath = path.join(runRoot, "handoff-plan.json");
+  const scopeRowsFact = binding.artifacts[0];
+  writeJson(scopeFinalizePath, {
+    status: "ready_for_remote_write",
+    dataset_type: "process",
+    target_user_id: targetUserId,
+    rows_file: rel(scopeRowsArtifact),
+    final_rows_file: rel(scopeRowsArtifact),
+    final_rows_artifact: {
+      path: scopeRowsFact.path,
+      bytes: scopeRowsFact.bytes,
+      sha256: scopeRowsFact.sha256,
+    },
+    commit_handoff: {
+      status: "ready_for_explicit_commit",
+      command: scopeCommitSpec,
+      post_write_verify_command: scopeVerifySpec,
+      blockers: [],
+    },
+    files: {
+      final_rows: rel(scopeRowsArtifact),
+      mutation_manifest: rel(scopeManifestPath),
+      commit_handoff_plan: rel(scopeHandoffPath),
+    },
+  });
+  writeJson(scopeManifestPath, {
+    status: "ready_for_remote_write",
+    dataset_type: "process",
+    target_user_id: targetUserId,
+    rows_file: rel(scopeRowsArtifact),
+    final_rows_artifact: {
+      path: scopeRowsFact.path,
+      bytes: scopeRowsFact.bytes,
+      sha256: scopeRowsFact.sha256,
+    },
+  });
+  writeJson(scopeHandoffPath, {
+    status: "ready_for_explicit_commit",
+    dataset_type: "process",
+    target_user_id: targetUserId,
+    verified_user_id: targetUserId,
+    verified_project_ref: "qgzvkongdjqiiamzbbts",
+    account_mode: "ordinary",
+    expected_state_code: "0",
+    finalize_report: rel(scopeFinalizePath),
+    mutation_manifest: rel(scopeManifestPath),
+    final_rows_file: rel(scopeRowsArtifact),
+    final_rows_artifact: {
+      path: scopeRowsFact.path,
+      bytes: scopeRowsFact.bytes,
+      sha256: scopeRowsFact.sha256,
+    },
+    commands: { commit: scopeCommitSpec, post_write_verify: scopeVerifySpec },
+    files: {
+      expected_commit_report_dir: rel(commitOutDir),
+      expected_post_write_verify_dir: rel(verifyOutDir),
+    },
+  });
+  writeJsonLines(scopeFile, [
+    {
+      process_id: ids.p1,
+      process_version: "00.00.001",
+      state: "ready",
+      handoff_plan: rel(scopeHandoffPath),
+      commit_command: scopeCommitSpec,
+      verify_command: scopeVerifySpec,
+    },
   ]);
+  const prevEnv = {
+    TIANGONG_LCA_CLI_BIN: process.env.TIANGONG_LCA_CLI_BIN,
+    FOUNDRY_VERIFIED_USER_ID: process.env.FOUNDRY_VERIFIED_USER_ID,
+    FOUNDRY_VERIFIED_PROJECT_REF: process.env.FOUNDRY_VERIFIED_PROJECT_REF,
+    FOUNDRY_ACCOUNT_MODE: process.env.FOUNDRY_ACCOUNT_MODE,
+  };
+  process.env.TIANGONG_LCA_CLI_BIN = retainedBin;
+  process.env.FOUNDRY_VERIFIED_USER_ID = targetUserId;
+  process.env.FOUNDRY_VERIFIED_PROJECT_REF = "qgzvkongdjqiiamzbbts";
+  process.env.FOUNDRY_ACCOUNT_MODE = "ordinary";
+  let report;
+  try {
+    report = runFoundry([
+      "dataset-process-scope-run",
+      "--process-bundles-dir",
+      processBundlesDir,
+      "--library-resolution",
+      resolutionPath,
+      "--scope-file",
+      scopeFile,
+      "--commit",
+      "--out-dir",
+      runRoot,
+    ]);
+  } finally {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
   assert.equal(report.status, "completed");
   assert.equal(report.counts.verified, 1);
   const checkpoints = readJsonLines(path.join(runRoot, "scope-checkpoints.jsonl"));

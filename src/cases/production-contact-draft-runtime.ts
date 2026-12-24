@@ -17,6 +17,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { parseArgs, parseEnv } from "node:util";
+import { TYPED_V4_CLI_PACKAGE_VERSION } from "../lib/cli-compatibility-capabilities.ts";
 import { inside } from "../lib/foundry-runtime-context-fs.ts";
 import type { parseFreshIntentBoundAuthReceipt } from "../lib/identity-preflight-proof.ts";
 import { requirePrivateOAuthSessionFile } from "../lib/oauth-session-reference.ts";
@@ -24,7 +25,7 @@ import { requirePrivateOAuthSessionFile } from "../lib/oauth-session-reference.t
 export const CASE_SCHEMA = "tiangong-foundry.production-contact-draft-case.v1" as const;
 export const FAILURE_SCHEMA = "tiangong-foundry.production-contact-draft-case-failure.v1" as const;
 const CLI_PACKAGE_NAME = "@tiangong-lca/cli" as const;
-const CLI_PACKAGE_VERSION = "0.1.28" as const;
+export const CLI_PACKAGE_VERSION = TYPED_V4_CLI_PACKAGE_VERSION;
 export const MAX_CHILD_OUTPUT_BYTES = 8 * 1024 * 1024;
 export const CHILD_TIMEOUT_MS = 120_000;
 export const RECEIPT_MAX_AGE_MS = 5 * 60_000;
@@ -51,7 +52,9 @@ const SYSTEM_ENV_ALLOWLIST = [
 ] as const;
 
 export type JsonRecord = Record<string, unknown>;
-export type CaseEnv = Record<(typeof REQUIRED_ENV_KEYS)[number], string>;
+export type CaseEnv = Record<(typeof REQUIRED_ENV_KEYS)[number], string> & {
+  ownershipContact: { id: string; version: string } | null;
+};
 
 export type ProductionContactDraftCaseOptions = {
   envFile: string;
@@ -80,6 +83,7 @@ export type ProductionContactDraftSpawn = {
   options: {
     cwd: string;
     env: NodeJS.ProcessEnv;
+    input?: string;
     shell: false;
     encoding: "utf8";
     maxBuffer: number;
@@ -162,17 +166,29 @@ export type RunProductionContactDraftCaseDeps = {
 export class ProductionContactDraftCaseError extends Error {
   readonly code: string;
   readonly exitCode: number;
+  readonly childDiagnosticCode: string | null;
 
-  constructor(message: string, code: string, exitCode = 1) {
+  constructor(
+    message: string,
+    code: string,
+    exitCode = 1,
+    childDiagnosticCode: string | null = null,
+  ) {
     super(message);
     this.name = "ProductionContactDraftCaseError";
     this.code = code;
     this.exitCode = exitCode;
+    this.childDiagnosticCode = childDiagnosticCode;
   }
 }
 
-export function fail(message: string, code: string, exitCode = 1): never {
-  throw new ProductionContactDraftCaseError(message, code, exitCode);
+export function fail(
+  message: string,
+  code: string,
+  exitCode = 1,
+  childDiagnosticCode: string | null = null,
+): never {
+  throw new ProductionContactDraftCaseError(message, code, exitCode, childDiagnosticCode);
 }
 
 export function isRecord(value: unknown): value is JsonRecord {
@@ -426,7 +442,11 @@ function sourceEvidence(root: string): string {
     "tsconfig.build.json",
     "src/cases/production-contact-draft.ts",
     "src/cases/production-contact-draft-runtime.ts",
+    "src/cases/production-contact-draft-artifacts.ts",
     "src/cases/production-contact-draft-reports.ts",
+    "src/lib/finalize-owners/secret-redaction.ts",
+    "src/lib/cli-compatibility-capabilities.ts",
+    "src/lib/foundry-runtime-identity.ts",
     "src/lib/identity-preflight-proof.ts",
   ];
   return hashBufferedFiles(
@@ -624,7 +644,30 @@ export function readCaseEnv(envFile: string, root: string): CaseEnv {
     );
   }
   requirePrivateOAuthSessionFile(selected.TIANGONG_LCA_SESSION_FILE as string);
-  return selected as CaseEnv;
+  const rawOwnerId = token(parsed.FOUNDRY_CASE_OWNERSHIP_CONTACT_ID);
+  const rawOwnerVersion = token(parsed.FOUNDRY_CASE_OWNERSHIP_CONTACT_VERSION);
+  if ((rawOwnerId && !rawOwnerVersion) || (!rawOwnerId && rawOwnerVersion)) {
+    return fail(
+      "FOUNDRY_CASE_OWNERSHIP_CONTACT_ID and FOUNDRY_CASE_OWNERSHIP_CONTACT_VERSION must be set together.",
+      "CASE_ENV_INVALID",
+      2,
+    );
+  }
+  let ownershipContact: { id: string; version: string } | null = null;
+  if (rawOwnerId && rawOwnerVersion) {
+    if (
+      !UUID_PATTERN.test(rawOwnerId.toLowerCase()) ||
+      !/^\d{2}\.\d{2}\.\d{3}$/u.test(rawOwnerVersion)
+    ) {
+      return fail(
+        "FOUNDRY_CASE_OWNERSHIP_CONTACT_ID / VERSION must be a canonical UUID and NN.NN.NNN version.",
+        "CASE_ENV_INVALID",
+        2,
+      );
+    }
+    ownershipContact = { id: rawOwnerId.toLowerCase(), version: rawOwnerVersion };
+  }
+  return { ...(selected as Record<(typeof REQUIRED_ENV_KEYS)[number], string>), ownershipContact };
 }
 
 export function projectRefFromBaseUrl(value: string): string {
@@ -654,6 +697,11 @@ export function projectRefFromBaseUrl(value: string): string {
   return projectRef;
 }
 
+export function environmentOriginFromBaseUrl(value: string): string {
+  projectRefFromBaseUrl(value);
+  return new URL(value).origin;
+}
+
 export function systemEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const selected: NodeJS.ProcessEnv = {};
   for (const key of SYSTEM_ENV_ALLOWLIST) {
@@ -662,9 +710,14 @@ export function systemEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return selected;
 }
 
-export function remoteEnv(source: NodeJS.ProcessEnv, caseEnv: CaseEnv): NodeJS.ProcessEnv {
+export function remoteEnv(
+  source: NodeJS.ProcessEnv,
+  caseEnv: CaseEnv,
+  isolatedHome?: string,
+): NodeJS.ProcessEnv {
   return {
     ...systemEnv(source),
+    ...(isolatedHome ? { HOME: isolatedHome } : {}),
     TIANGONG_LCA_API_BASE_URL: caseEnv.TIANGONG_LCA_API_BASE_URL,
     TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: caseEnv.TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY,
     TIANGONG_LCA_AUTH_MODE: "oauth",
@@ -673,4 +726,17 @@ export function remoteEnv(source: NodeJS.ProcessEnv, caseEnv: CaseEnv): NodeJS.P
     TIANGONG_LCA_DISABLE_SESSION_CACHE: "false",
     TIANGONG_LCA_FORCE_REAUTH: "false",
   };
+}
+
+export function hardenTree(root: string): void {
+  if (process.platform === "win32" || !existsSync(root)) return;
+  const visit = (directory: string): void => {
+    chmodSync(directory, 0o700);
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isDirectory()) visit(entryPath);
+      else if (entry.isFile()) chmodSync(entryPath, 0o600);
+    }
+  };
+  visit(root);
 }

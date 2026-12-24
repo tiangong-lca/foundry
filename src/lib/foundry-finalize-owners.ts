@@ -3,7 +3,11 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { inside } from "./foundry-runtime-cache.ts";
 import { runFoundryTypedDatasetQa } from "./foundry-typed-flow-qa.ts";
-import { isFoundryEdgeDraftType } from "./foundry-edge-support-plan.ts";
+import {
+  buildEdgeSupportPlan,
+  isFoundryEdgeDraftType,
+  type EdgeDraftType,
+} from "./foundry-edge-support-plan.ts";
 import { planFoundryEdgeSupportStage } from "./foundry-edge-support-planning.ts";
 import { buildFoundryCurationQueue } from "./foundry-curation-queue.ts";
 import {
@@ -46,6 +50,7 @@ import { assertWorkflowReportArtifact, runWorkflowLocalCliResult } from "./found
 import { createFoundryIsolatedChildEnvironment } from "./foundry-runtime-environment.ts";
 import {
   FoundryContextError,
+  captureFoundryInput,
   readFoundryInput,
   resolveFoundryOutput,
   writeFoundryArtifact,
@@ -177,6 +182,9 @@ export function createFoundryFinalizeOwners(
     ...trace,
     profileFor,
     executionEnvironment: execution.environment,
+    allowExternalCommandSubstitution:
+      isTypedV4CliRuntime(qualified.cli.expectation.package_version) &&
+      isFoundryEdgeDraftType(execution.datasetType),
   });
   const closeout = createPostWriteCloseoutCommands({
     ...base,
@@ -359,9 +367,41 @@ export function createFoundryFinalizeOwners(
     ...finalizeUtils,
     ...handoff,
     profileFor,
+    executionEnvironment: execution.environment,
     readReferenceBytes: (file: string) => readFoundryInput(context, file),
     runDatasetCurationCleanup,
-    runDatasetMutationManifest,
+    runDatasetMutationManifest: (input: Parameters<typeof runDatasetMutationManifest>[0]) => {
+      const typedV4 = isTypedV4CliRuntime(qualified.cli.expectation.package_version);
+      const isEdge = typedV4 && isFoundryEdgeDraftType(execution.datasetType);
+      const edgeType = isEdge ? (execution.datasetType as EdgeDraftType) : null;
+      return runDatasetMutationManifest({
+        ...input,
+        trustedContext: {
+          ...(input?.trustedContext ?? {}),
+          evidenceContract: isEdge ? "edge_support" : typedV4 ? "typed_v4" : "legacy",
+          executionEnvironment: execution.environment,
+          verifiedProjectRef: context.accountIntent?.projectRef ?? null,
+          verifiedUserId: context.accountIntent?.userId ?? null,
+          datasetType: execution.datasetType ?? null,
+          ...(edgeType && context.accountIntent
+            ? {
+                validateEdgeSupportPrecommit: ({ rowsFile, rows, report, reportPath }) => {
+                  buildEdgeSupportPlan(
+                    edgeType,
+                    captureFoundryInput(rowsFile),
+                    {
+                      project_ref: context.accountIntent!.projectRef,
+                      user_id: context.accountIntent!.userId,
+                    },
+                    [...rows],
+                    { fact: captureFoundryInput(reportPath), report },
+                  );
+                },
+              }
+            : {}),
+        },
+      });
+    },
     runDatasetCurationGate: (request: Parameters<typeof runDatasetCurationGate>[0]) =>
       runDatasetCurationGate({
         ...request,

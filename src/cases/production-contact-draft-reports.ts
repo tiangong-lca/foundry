@@ -1,244 +1,230 @@
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, readdirSync } from "node:fs";
-import { constants as osConstants } from "node:os";
 import path from "node:path";
-import process from "node:process";
-import { stableJson } from "../lib/identity-preflight-proof.ts";
+import { validateTypedV4MutationEnvelope } from "../lib/finalize-owners/typed-cli-v4-envelope.ts";
+import { sha256Json, stableJson } from "../lib/identity-preflight-proof.ts";
 import {
-  MAX_CHILD_OUTPUT_BYTES,
+  cliContentDigest,
+  contactPayload,
+  parseSingleJsonLine,
+  safeChildCode,
+  signalExitCode,
+  type OwnershipContactRef,
+} from "./production-contact-draft-artifacts.ts";
+import {
   fail,
   isRecord,
-  readRegularFile,
   token,
   type ArtifactFact,
   type JsonRecord,
 } from "./production-contact-draft-runtime.ts";
 
-export function contactPayload(id: string, now: Date): JsonRecord {
-  const name = `TianGong LCA production TDD contact ${id.slice(0, 8)}`;
-  const localized = { "@xml:lang": "en", "#text": name };
-  const dataSetFormatReference = {
-    "@type": "source data set",
-    "@refObjectId": "a97a0155-0234-4b87-b4ce-a45da52f2a40",
-    "@version": "03.00.003",
-    "@uri": "../sources/a97a0155-0234-4b87-b4ce-a45da52f2a40_03.00.003.xml",
-    "common:shortDescription": { "@xml:lang": "en", "#text": "ILCD format" },
-  };
-  const ownershipReference = {
-    "@type": "contact data set",
-    "@refObjectId": id,
-    "@version": "00.00.001",
-    "@uri": `../contacts/${id}_00.00.001.xml`,
-    "common:shortDescription": localized,
-  };
-  return {
-    contactDataSet: {
-      "@version": "1.1",
-      "@xmlns": "http://lca.jrc.it/ILCD/Contact",
-      "@xmlns:common": "http://lca.jrc.it/ILCD/Common",
-      "@xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance",
-      "@xsi:schemaLocation": "http://lca.jrc.it/ILCD/Contact ../../schemas/ILCD_ContactDataSet.xsd",
-      contactInformation: {
-        dataSetInformation: {
-          "common:UUID": id,
-          "common:shortName": localized,
-          "common:name": localized,
-          classificationInformation: {
-            "common:classification": {
-              "common:class": [
-                { "@level": "0", "@classId": "2", "#text": "Organisations" },
-                { "@level": "1", "@classId": "2.4", "#text": "Other organisations" },
-              ],
-            },
-          },
-          centralContactPoint: localized,
-          contactDescriptionOrComment: {
-            "@xml:lang": "en",
-            "#text":
-              "Isolated, unreviewed and unpublished production-account draft created by the Foundry TDD case.",
-          },
-        },
-      },
-      administrativeInformation: {
-        dataEntryBy: {
-          "common:timeStamp": now.toISOString(),
-          "common:referenceToDataSetFormat": dataSetFormatReference,
-        },
-        publicationAndOwnership: {
-          "common:dataSetVersion": "00.00.001",
-          "common:permanentDataSetURI": `https://lcdn.tiangong.earth/datasetdetail/contact.xhtml?uuid=${id}&version=00.00.001`,
-          "common:referenceToOwnershipOfDataSet": ownershipReference,
-        },
-      },
-    },
-  };
-}
+export {
+  cliContentDigest,
+  contactPayload,
+  parseSingleJsonLine,
+  safeChildCode,
+  signalExitCode,
+  type OwnershipContactRef,
+};
 
-export function contactRootProbe(id: string): JsonRecord {
-  return {
-    contactDataSet: {
-      contactInformation: { dataSetInformation: { "common:UUID": id } },
-      administrativeInformation: {
-        publicationAndOwnership: { "common:dataSetVersion": "00.00.001" },
-      },
-    },
-  };
-}
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const VERSION_PATTERN = /^\d{2}\.\d{2}\.\d{3}$/u;
 
-export function parseSingleJsonLine(stdout: string, stage: string): JsonRecord {
-  if (Buffer.byteLength(stdout, "utf8") > MAX_CHILD_OUTPUT_BYTES) {
-    return fail(`CLI output exceeded the limit at ${stage}.`, "CASE_CHILD_OUTPUT_TOO_LARGE");
-  }
-  const lines = stdout.split(/\r?\n/u);
-  if (lines.at(-1) === "") lines.pop();
-  if (lines.length !== 1 || !lines[0]) {
-    return fail(`CLI did not emit one JSON line at ${stage}.`, "CASE_CHILD_STDOUT_INVALID");
-  }
+const numberAt = (value: unknown, label: string): number =>
+  typeof value === "number" && Number.isFinite(value)
+    ? value
+    : fail(`Expected numeric ${label}.`, "CASE_REPORT_INVALID");
+
+const recordAt = (value: unknown, label: string): JsonRecord =>
+  isRecord(value) ? value : fail(`Expected object ${label}.`, "CASE_REPORT_INVALID");
+
+const arrayAt = (value: unknown, label: string): unknown[] =>
+  Array.isArray(value) ? value : fail(`Expected array ${label}.`, "CASE_REPORT_INVALID");
+
+function assertEnvironmentMatches(
+  context: JsonRecord,
+  expectedEnvironment: string,
+  code: string,
+  message: string,
+): void {
+  const actual = token(context.environment);
+  if (!actual) return fail(message, code);
   try {
-    const value = JSON.parse(lines[0]);
-    if (!isRecord(value)) throw new Error("not an object");
-    return value;
+    const parsed = new URL(actual);
+    if (
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      parsed.username ||
+      parsed.password ||
+      parsed.origin !== expectedEnvironment
+    ) {
+      return fail(message, code);
+    }
   } catch {
-    return fail(`CLI emitted invalid JSON at ${stage}.`, "CASE_CHILD_STDOUT_INVALID");
+    return fail(message, code);
   }
 }
 
-export function safeChildCode(stderr: string): string {
-  if (Buffer.byteLength(stderr, "utf8") > MAX_CHILD_OUTPUT_BYTES) {
-    return "CASE_CHILD_OUTPUT_TOO_LARGE";
-  }
-  try {
-    const value = JSON.parse(stderr);
-    const code = isRecord(value) && isRecord(value.error) ? token(value.error.code) : null;
-    return code && /^[A-Z0-9_]+$/u.test(code) ? code : "CASE_CHILD_FAILED";
-  } catch {
-    return "CASE_CHILD_FAILED";
-  }
-}
-
-export function signalExitCode(signal: NodeJS.Signals): number {
-  const signalNumber = osConstants.signals[signal];
-  return typeof signalNumber === "number" ? 128 + signalNumber : 1;
-}
-
-export function containsSecretMaterial(value: string, secrets: string[]): boolean {
-  return redactCredentialText(value, secrets) !== value;
-}
-
-export function redactCredentialText(value: string, references: string[]): string {
-  let text = value;
-  for (const reference of references.filter(Boolean))
-    text = text.replaceAll(reference, "[REDACTED]");
-  // The CLI owns session contents. Detect structured credentials without reading that store.
-  return text
-    .replace(
-      /("(?:access_token|refresh_token|password|authorization|cookie|set-cookie)"\s*:\s*)"(?:[^"\\]|\\.)*"/giu,
-      '$1"[REDACTED]"',
-    )
-    .replace(/\bBearer [A-Za-z0-9._~+/-]+=*/gu, "Bearer [REDACTED]")
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gu, "[REDACTED]");
-}
-
-export function fileFact(filePath: string, relativeTo: string): ArtifactFact {
-  const bytes = readRegularFile(filePath);
-  return {
-    path: path.relative(relativeTo, filePath).replaceAll("\\", "/"),
-    bytes: bytes.byteLength,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-  };
-}
-
-export function requireDiskReport(
-  reportPath: string,
-  stdoutReport: JsonRecord,
-  stage: string,
-): ArtifactFact {
-  if (!existsSync(reportPath)) {
-    return fail(`CLI disk report is missing at ${stage}.`, "CASE_DISK_REPORT_MISSING");
-  }
-  let diskReport: unknown;
-  try {
-    diskReport = JSON.parse(readFileSync(reportPath, "utf8"));
-  } catch {
-    return fail(`CLI disk report is invalid at ${stage}.`, "CASE_DISK_REPORT_INVALID");
-  }
-  if (stableJson(diskReport) !== stableJson(stdoutReport)) {
-    return fail(`CLI stdout and disk report differ at ${stage}.`, "CASE_DISK_REPORT_MISMATCH");
-  }
-  return fileFact(reportPath, path.dirname(path.dirname(reportPath)));
-}
-
-function exactInput(report: JsonRecord, inputPath: string, stage: string): void {
-  if (path.resolve(token(report.input_path) ?? "") !== inputPath) {
-    return fail(`CLI report input drifted at ${stage}.`, "CASE_INPUT_MISMATCH");
-  }
-}
-
-function numberAt(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return fail(`Expected numeric ${label}.`, "CASE_REPORT_INVALID");
-  }
-  return value;
-}
-
-function recordAt(value: unknown, label: string): JsonRecord {
-  if (!isRecord(value)) return fail(`Expected object ${label}.`, "CASE_REPORT_INVALID");
-  return value;
-}
-
-function arrayAt(value: unknown, label: string): unknown[] {
-  if (!Array.isArray(value)) return fail(`Expected array ${label}.`, "CASE_REPORT_INVALID");
-  return value;
-}
-
-export function validateValidationReport(report: JsonRecord, inputPath: string): void {
-  exactInput(report, inputPath, "offline-validate");
-  const counts = recordAt(report.counts, "validation counts");
+const assertCompletedEnvelope = (
+  report: JsonRecord,
+  operation: string,
+  outcome: string,
+  code: string,
+  message: string,
+) => {
   if (
+    report.schemaVersion !== 1 ||
+    report.operation !== operation ||
     report.status !== "completed" ||
-    report.requested_type !== "contact" ||
-    numberAt(counts.total, "validation total") !== 1 ||
-    numberAt(counts.valid, "validation valid") !== 1 ||
-    numberAt(counts.invalid, "validation invalid") !== 0 ||
-    numberAt(recordAt(counts.by_type, "validation by_type").contact, "contact count") !== 1
+    report.outcome !== outcome ||
+    report.error !== null
+  ) {
+    return fail(message, code);
+  }
+  return {
+    data: recordAt(report.data, `${operation} data`),
+    context: recordAt(report.context, `${operation} context`),
+    completeness: recordAt(report.completeness, `${operation} completeness`),
+    artifacts: arrayAt(report.artifacts, `${operation} artifacts`),
+  };
+};
+
+const REQUIRED_VALIDATION_LAYERS = [
+  "schema",
+  "authoring_evidence",
+  "content",
+  "multilingual",
+] as const;
+const isExactValidationChecks = (v: unknown) =>
+  Array.isArray(v) && v.length === 2 && v[0] === "schema" && v[1] === "business";
+
+function assertValidationLayersPassed(layers: JsonRecord, requireIssuesArray: boolean): void {
+  for (const required of REQUIRED_VALIDATION_LAYERS) {
+    if (!Object.hasOwn(layers, required))
+      return fail(
+        `Offline contact validation omitted required layer '${required}'.`,
+        "CASE_OFFLINE_VALIDATE_FAILED",
+      );
+  }
+  for (const [name, raw] of Object.entries(layers)) {
+    const layer = recordAt(raw, `validation layer ${name}`);
+    if (layer.status !== "passed" || numberAt(layer.issue_count, `${name} issue_count`) !== 0)
+      return fail(
+        `Offline contact validation layer ${name} did not pass cleanly.`,
+        "CASE_OFFLINE_VALIDATE_FAILED",
+      );
+    if (requireIssuesArray && !Array.isArray(layer.issues))
+      return fail(
+        `Offline contact validation disk layer ${name} omitted issues array.`,
+        "CASE_OFFLINE_VALIDATE_FAILED",
+      );
+    if (layer.issues !== undefined && arrayAt(layer.issues, `${name} issues`).length !== 0)
+      return fail(
+        `Offline contact validation layer ${name} reported issues.`,
+        "CASE_OFFLINE_VALIDATE_FAILED",
+      );
+  }
+}
+
+export function validateValidationReport(
+  report: JsonRecord,
+  diskValidation: JsonRecord,
+  contactId: string,
+  payloadSha256: string,
+  contentDigest: string,
+): void {
+  const { data, context } = assertCompletedEnvelope(
+    report,
+    "dataset contact validate",
+    "validation_passed",
+    "CASE_OFFLINE_VALIDATE_FAILED",
+    "Offline contact validation did not pass.",
+  );
+  const validation = recordAt(data.validation, "validation");
+  const effectiveInput = recordAt(context.effectiveInput, "validation effectiveInput");
+  if (
+    !isExactValidationChecks(effectiveInput.checks) ||
+    !isExactValidationChecks(validation.checks) ||
+    effectiveInput.contentDigest !== contentDigest ||
+    validation.id !== contactId ||
+    validation.version !== "00.00.001" ||
+    validation.type !== "contact" ||
+    validation.status !== "passed" ||
+    numberAt(validation.issue_count, "validation issue_count") !== 0 ||
+    arrayAt(validation.issues, "validation issues").length !== 0 ||
+    validation.payload_sha256 !== payloadSha256
   ) {
     return fail(
-      "Offline contact validation did not pass exactly one row.",
+      "Offline contact validation did not pass exactly one matching candidate.",
       "CASE_OFFLINE_VALIDATE_FAILED",
     );
   }
-}
-
-export function validateDryRun(report: JsonRecord, inputPath: string): void {
-  exactInput(report, inputPath, "offline-save-draft-dry-run");
-  const counts = recordAt(report.counts, "dry-run counts");
+  assertValidationLayersPassed(recordAt(validation.validation_layers, "validation layers"), false);
   if (
-    report.status !== "completed" ||
-    report.mode !== "dry_run" ||
-    report.commit !== false ||
-    report.requested_type !== "contact" ||
-    numberAt(counts.selected, "dry-run selected") !== 1 ||
-    numberAt(counts.prepared, "dry-run prepared") !== 1 ||
-    numberAt(counts.executed, "dry-run executed") !== 0 ||
-    numberAt(counts.failed, "dry-run failed") !== 0
+    diskValidation.id !== validation.id ||
+    diskValidation.version !== validation.version ||
+    diskValidation.type !== validation.type ||
+    diskValidation.status !== validation.status ||
+    !isExactValidationChecks(diskValidation.checks) ||
+    numberAt(diskValidation.issue_count, "disk validation issue_count") !== 0 ||
+    arrayAt(diskValidation.issues, "disk validation issues").length !== 0 ||
+    diskValidation.payload_sha256 !== payloadSha256 ||
+    stableJson(diskValidation.checks) !== stableJson(validation.checks)
   ) {
     return fail(
-      "Contact save-draft dry-run did not prepare exactly one row.",
-      "CASE_DRY_RUN_FAILED",
+      "CLI stdout and disk report differ at offline-validate.",
+      "CASE_DISK_REPORT_MISMATCH",
     );
   }
+  assertValidationLayersPassed(recordAt(diskValidation.validation_layers, "disk layers"), true);
 }
 
-export function validatePublicFlowRead(report: JsonRecord): void {
-  const filters = recordAt(report.filters, "flow list filters");
-  const rows = arrayAt(report.rows, "flow list rows");
+function hasConsistentListCompleteness(completeness: JsonRecord, itemCount: number): boolean {
+  if (completeness.returned !== itemCount || completeness.truncated !== false) return false;
+  if (typeof completeness.hasMore !== "boolean") return false;
+  if (completeness.hasMore) {
+    if (typeof completeness.nextCursor !== "string" || !completeness.nextCursor.trim()) {
+      return false;
+    }
+  } else if (completeness.nextCursor !== null) {
+    return false;
+  }
+  if (completeness.total !== undefined && completeness.total !== null) {
+    if (
+      typeof completeness.total !== "number" ||
+      !Number.isInteger(completeness.total) ||
+      completeness.total < itemCount ||
+      completeness.hasMore !== itemCount < completeness.total
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function validatePublicFlowRead(report: JsonRecord, expectedEnvironment: string): void {
+  const { data, context, completeness } = assertCompletedEnvelope(
+    report,
+    "dataset flow list",
+    "datasets_listed",
+    "CASE_PUBLIC_READ_FAILED",
+    "Public flow read did not complete cleanly.",
+  );
+  assertEnvironmentMatches(
+    context,
+    expectedEnvironment,
+    "CASE_PUBLIC_READ_FAILED",
+    "Public flow read environment did not match the target project.",
+  );
+  const effectiveInput = recordAt(context.effectiveInput, "flow list effectiveInput");
+  const items = arrayAt(data.items, "flow list items");
   if (
-    report.status !== "listed_remote_flows" ||
-    stableJson(filters.requested_state_codes) !== "[100]" ||
-    numberAt(filters.limit, "flow list limit") !== 1 ||
-    numberAt(report.count, "flow list count") !== rows.length ||
-    rows.length !== 1 ||
-    rows.some((row) => !isRecord(row) || row.state_code !== 100)
+    effectiveInput.type !== "flow" ||
+    effectiveInput.action !== "list" ||
+    (effectiveInput.owner !== undefined && effectiveInput.owner !== null) ||
+    numberAt(effectiveInput.state, "flow list state") !== 100 ||
+    numberAt(effectiveInput.limit, "flow list limit") !== 1 ||
+    items.length !== 1 ||
+    !hasConsistentListCompleteness(completeness, items.length) ||
+    items.some((item) => !isRecord(item) || item.type !== "flow" || item.stateCode !== 100)
   ) {
     return fail(
       "Public flow read was not the exact bounded state-100 case.",
@@ -247,17 +233,169 @@ export function validatePublicFlowRead(report: JsonRecord): void {
   }
 }
 
-export function validateSelfDraftRead(report: JsonRecord, userId: string): void {
-  const filters = recordAt(report.filters, "process list filters");
-  const rows = arrayAt(report.rows, "process list rows");
+function hasUnfilteredProbeInput(input: JsonRecord): boolean {
+  return (
+    (input.owner === undefined || input.owner === null) &&
+    (input.state === undefined || input.state === null) &&
+    (input.fields === undefined || input.fields === null)
+  );
+}
+
+function hasConsistentGetSubject(context: JsonRecord, subject: JsonRecord): boolean {
+  const subjects = Array.isArray(context.subjects) ? context.subjects : null;
+  const only = subjects?.length === 1 && isRecord(subjects[0]) ? subjects[0] : null;
+  return Boolean(
+    only &&
+    only.type === subject.type &&
+    only.id === subject.id &&
+    only.version === subject.version &&
+    only.owner === subject.owner &&
+    only.stateCode === subject.stateCode,
+  );
+}
+
+function hasSingleGetCompleteness(c: JsonRecord): boolean {
+  return (
+    c.returned === 1 &&
+    (c.total === undefined || c.total === 1) &&
+    c.hasMore === false &&
+    c.nextCursor === null &&
+    c.truncated === false
+  );
+}
+
+export function validateApprovedOwnershipContactGet(
+  report: JsonRecord,
+  expectedEnvironment: string,
+  expectedRef: OwnershipContactRef,
+  userId: string,
+  candidateId: string,
+): OwnershipContactRef {
+  const { data, context, completeness } = assertCompletedEnvelope(
+    report,
+    "dataset contact get",
+    "dataset_read",
+    "CASE_OWNERSHIP_CONTACT_INVALID",
+    "Approved ownership contact lookup did not complete cleanly.",
+  );
+  assertEnvironmentMatches(
+    context,
+    expectedEnvironment,
+    "CASE_OWNERSHIP_CONTACT_INVALID",
+    "Approved ownership contact environment did not match the target project.",
+  );
+  const effectiveInput = recordAt(context.effectiveInput, "ownership contact effectiveInput");
+  const subject = recordAt(data.subject, "ownership contact subject");
+  const visible =
+    subject.stateCode === 100 || (subject.stateCode === 0 && subject.owner === userId);
   if (
-    report.status !== "listed_remote_processes" ||
-    filters.requested_user_id !== userId ||
-    stableJson(filters.requested_state_codes) !== "[0]" ||
-    numberAt(filters.limit, "process list limit") !== 1 ||
-    numberAt(report.count, "process list count") !== rows.length ||
-    rows.length > 1 ||
-    rows.some((row) => !isRecord(row) || row.user_id !== userId || row.state_code !== 0)
+    effectiveInput.type !== "contact" ||
+    effectiveInput.action !== "get" ||
+    !hasUnfilteredProbeInput(effectiveInput) ||
+    effectiveInput.id !== expectedRef.id ||
+    effectiveInput.version !== expectedRef.version ||
+    !hasSingleGetCompleteness(completeness) ||
+    !hasConsistentGetSubject(context, subject) ||
+    subject.type !== "contact" ||
+    subject.id !== expectedRef.id ||
+    subject.version !== expectedRef.version ||
+    subject.id.toLowerCase() === candidateId.toLowerCase() ||
+    !visible
+  ) {
+    return fail(
+      "Approved ownership contact did not verify as an existing published or owner-draft contact.",
+      "CASE_OWNERSHIP_CONTACT_INVALID",
+    );
+  }
+  return expectedRef;
+}
+
+export function validateSelfOwnershipContactRead(
+  report: JsonRecord,
+  userId: string,
+  expectedEnvironment: string,
+  candidateId: string,
+): OwnershipContactRef {
+  const { data, context, completeness } = assertCompletedEnvelope(
+    report,
+    "dataset contact list",
+    "datasets_listed",
+    "CASE_OWNERSHIP_CONTACT_REQUIRED",
+    "Owner contact lookup did not complete cleanly.",
+  );
+  assertEnvironmentMatches(
+    context,
+    expectedEnvironment,
+    "CASE_OWNERSHIP_CONTACT_REQUIRED",
+    "Owner contact lookup environment did not match the target project.",
+  );
+  const effectiveInput = recordAt(context.effectiveInput, "contact list effectiveInput");
+  const items = arrayAt(data.items, "contact list items");
+  if (!hasConsistentListCompleteness(completeness, items.length)) {
+    return fail(
+      "Owner contact lookup returned inconsistent completeness metadata.",
+      "CASE_OWNERSHIP_CONTACT_REQUIRED",
+    );
+  }
+  const first = items.length === 1 && isRecord(items[0]) ? items[0] : null;
+  const ownerId = first ? token(first.id) : null;
+  const ownerVersion = first ? token(first.version) : null;
+  if (
+    effectiveInput.type !== "contact" ||
+    effectiveInput.action !== "list" ||
+    effectiveInput.owner !== userId ||
+    numberAt(effectiveInput.state, "contact list state") !== 0 ||
+    numberAt(effectiveInput.limit, "contact list limit") !== 1 ||
+    !first ||
+    first.type !== "contact" ||
+    first.owner !== userId ||
+    first.stateCode !== 0 ||
+    !ownerId ||
+    !UUID_PATTERN.test(ownerId) ||
+    ownerId.toLowerCase() === candidateId.toLowerCase() ||
+    !ownerVersion ||
+    !VERSION_PATTERN.test(ownerVersion)
+  ) {
+    return fail(
+      "No verified owner-owned contact exists; bind FOUNDRY_CASE_OWNERSHIP_CONTACT_ID and FOUNDRY_CASE_OWNERSHIP_CONTACT_VERSION in the private case env.",
+      "CASE_OWNERSHIP_CONTACT_REQUIRED",
+    );
+  }
+  return { id: ownerId.toLowerCase(), version: ownerVersion };
+}
+
+export function validateSelfDraftRead(
+  report: JsonRecord,
+  userId: string,
+  expectedEnvironment: string,
+): void {
+  const { data, context, completeness } = assertCompletedEnvelope(
+    report,
+    "dataset process list",
+    "datasets_listed",
+    "CASE_SELF_DRAFT_READ_FAILED",
+    "Self-draft read did not complete cleanly.",
+  );
+  assertEnvironmentMatches(
+    context,
+    expectedEnvironment,
+    "CASE_SELF_DRAFT_READ_FAILED",
+    "Self-draft read environment did not match the target project.",
+  );
+  const effectiveInput = recordAt(context.effectiveInput, "process list effectiveInput");
+  const items = arrayAt(data.items, "process list items");
+  if (
+    effectiveInput.type !== "process" ||
+    effectiveInput.action !== "list" ||
+    effectiveInput.owner !== userId ||
+    numberAt(effectiveInput.state, "process list state") !== 0 ||
+    numberAt(effectiveInput.limit, "process list limit") !== 1 ||
+    items.length > 1 ||
+    !hasConsistentListCompleteness(completeness, items.length) ||
+    items.some(
+      (item) =>
+        !isRecord(item) || item.type !== "process" || item.owner !== userId || item.stateCode !== 0,
+    )
   ) {
     return fail(
       "Self-draft read escaped the exact owner/state scope.",
@@ -266,137 +404,313 @@ export function validateSelfDraftRead(report: JsonRecord, userId: string): void 
   }
 }
 
-export function readChecks(filePath: string): JsonRecord[] {
-  if (!existsSync(filePath)) {
-    return fail("Remote verification checks are missing.", "CASE_CHECKS_MISSING");
-  }
-  const text = readFileSync(filePath, "utf8").trim();
-  try {
-    return text
-      ? text.split(/\r?\n/u).map((line) => {
-          const value = JSON.parse(line);
-          if (!isRecord(value)) throw new Error("not object");
-          return value;
-        })
-      : [];
-  } catch {
-    return fail("Remote verification checks are invalid.", "CASE_CHECKS_INVALID");
-  }
-}
-
-export function validatePrewriteVerify(
+export function validatePrewriteAbsentGet(
   report: JsonRecord,
-  checks: JsonRecord[],
-  inputPath: string,
   contactId: string,
+  expectedEnvironment: string,
 ): void {
-  exactInput(report, inputPath, "prewrite-verify");
-  const counts = recordAt(report.counts, "prewrite counts");
-  const blockers = arrayAt(report.blockers, "prewrite blockers");
-  const roots = checks.filter(
-    (check) => check.role === "root" && !String(check.path ?? "").endsWith("#readback"),
-  );
-  const root = roots[0];
+  const error = isRecord(report.error) ? report.error : null;
+  const context = isRecord(report.context) ? report.context : null;
+  const completeness = isRecord(report.completeness) ? report.completeness : null;
+  const effectiveInput =
+    context && isRecord(context.effectiveInput) ? context.effectiveInput : null;
+  if (context) {
+    assertEnvironmentMatches(
+      context,
+      expectedEnvironment,
+      "CASE_PREWRITE_COLLISION",
+      "Prewrite lookup environment did not match the target project.",
+    );
+  }
+  const data = isRecord(report.data) ? report.data : null;
+  const hasEmptyAbsentData =
+    data !== null && Object.keys(data).length === 0 && context?.subjects === undefined;
   if (
-    report.status !== "passed_remote_verification" ||
-    report.root_policy !== "candidate" ||
-    numberAt(counts.blockers, "prewrite blockers") !== 0 ||
-    blockers.length !== 0 ||
-    roots.length !== 1 ||
-    root?.row_index !== 0 ||
-    root.table !== "contacts" ||
-    root.id !== contactId ||
-    root.version !== "00.00.001" ||
-    root.status !== "ok" ||
-    root.exact_version !== null ||
-    root.latest_version !== null ||
-    checks.some((check) => check.status !== "ok")
+    report.schemaVersion !== 1 ||
+    report.operation !== "dataset contact get" ||
+    report.status !== "failed" ||
+    report.outcome !== "not_found_or_not_visible" ||
+    error?.category !== "not_found_or_not_visible" ||
+    error?.code !== "DATASET_NOT_FOUND" ||
+    !hasEmptyAbsentData ||
+    !context ||
+    !completeness ||
+    completeness.returned !== 0 ||
+    completeness.total !== 0 ||
+    completeness.hasMore !== false ||
+    completeness.nextCursor !== null ||
+    completeness.truncated !== false ||
+    effectiveInput?.type !== "contact" ||
+    effectiveInput?.action !== "get" ||
+    !effectiveInput ||
+    !hasUnfilteredProbeInput(effectiveInput) ||
+    effectiveInput.id !== contactId ||
+    effectiveInput.version !== "00.00.001"
   ) {
     return fail(
-      "Prewrite verification did not prove a unique absent contact candidate.",
+      "Prewrite verification did not prove an absent contact version.",
       "CASE_PREWRITE_COLLISION",
     );
   }
 }
 
-export function validateCommit(report: JsonRecord, inputPath: string, contactId: string): void {
-  exactInput(report, inputPath, "commit");
-  const counts = recordAt(report.counts, "commit counts");
-  const rows = arrayAt(report.rows, "commit rows");
-  const row = rows[0];
+export function validatePrewriteAbsentVersions(
+  report: JsonRecord,
+  contactId: string,
+  expectedEnvironment: string,
+): void {
+  const { data, context, completeness } = assertCompletedEnvelope(
+    report,
+    "dataset contact versions",
+    "datasets_listed",
+    "CASE_PREWRITE_COLLISION",
+    "Prewrite version probe did not complete cleanly.",
+  );
+  assertEnvironmentMatches(
+    context,
+    expectedEnvironment,
+    "CASE_PREWRITE_COLLISION",
+    "Prewrite version probe environment did not match the target project.",
+  );
+  const effectiveInput = recordAt(context.effectiveInput, "versions effectiveInput");
+  const items = arrayAt(data.items, "contact versions items");
   if (
-    report.status !== "completed" ||
-    report.mode !== "commit" ||
-    report.commit !== true ||
-    report.requested_type !== "contact" ||
-    numberAt(counts.selected, "commit selected") !== 1 ||
-    numberAt(counts.executed, "commit executed") !== 1 ||
-    numberAt(counts.failed, "commit failed") !== 0 ||
-    rows.length !== 1 ||
-    !isRecord(row) ||
-    row.id !== contactId ||
-    row.version !== "00.00.001" ||
-    row.type !== "contact" ||
-    row.table !== "contacts" ||
-    row.status !== "executed" ||
-    !["insert", "save_draft", "recovered_exact_readback"].includes(String(row.operation))
+    effectiveInput.type !== "contact" ||
+    effectiveInput.action !== "versions" ||
+    effectiveInput.id !== contactId ||
+    !hasUnfilteredProbeInput(effectiveInput) ||
+    numberAt(effectiveInput.limit, "versions limit") !== 1 ||
+    numberAt(completeness.returned, "versions returned") !== 0 ||
+    completeness.total !== 0 ||
+    completeness.hasMore !== false ||
+    completeness.nextCursor !== null ||
+    completeness.truncated !== false ||
+    items.length !== 0 ||
+    data.subject !== undefined ||
+    data.content !== undefined ||
+    context.subjects !== undefined ||
+    Object.keys(data).some((k) => k !== "items")
   ) {
-    return fail("Contact commit did not prove exactly one successful row.", "CASE_COMMIT_FAILED");
+    return fail(
+      "Prewrite verification did not prove complete absence of existing contact versions.",
+      "CASE_PREWRITE_COLLISION",
+    );
+  }
+}
+
+function assertWriteIdentityBinding(
+  data: JsonRecord,
+  context: JsonRecord,
+  contactId: string,
+  userId: string,
+  expectedEnvironment: string,
+  requestId: string,
+  contentDigest: string,
+  code: string,
+  message: string,
+  exitCode = 1,
+): void {
+  const subject = recordAt(data.subject, "write subject");
+  const actor = recordAt(context.actor, "write actor");
+  const observation = isRecord(context.observation) ? context.observation : null;
+  const effectiveInput = isRecord(context.effectiveInput) ? context.effectiveInput : null;
+  if (
+    subject.type !== "contact" ||
+    subject.id !== contactId ||
+    subject.version !== "00.00.001" ||
+    data.contentDigest !== contentDigest ||
+    context.environment !== expectedEnvironment ||
+    actor.id !== userId ||
+    actor.source !== "online" ||
+    !observation ||
+    observation.source !== "remote" ||
+    context.requestId !== requestId ||
+    !effectiveInput ||
+    effectiveInput.id !== contactId ||
+    effectiveInput.version !== "00.00.001" ||
+    effectiveInput.action !== "create" ||
+    effectiveInput.contentDigest !== contentDigest
+  ) {
+    return fail(message, code, exitCode);
+  }
+}
+
+export function validateDryRun(
+  report: JsonRecord,
+  contactId: string,
+  userId: string,
+  expectedEnvironment: string,
+  requestId: string,
+  contentDigest: string,
+): void {
+  const { data, context, completeness } = assertCompletedEnvelope(
+    report,
+    "dataset contact create",
+    "preview_completed",
+    "CASE_DRY_RUN_FAILED",
+    "Contact create dry-run did not pass.",
+  );
+  if (
+    completeness.dryRun !== true ||
+    (data.acknowledged !== undefined && data.acknowledged !== false) ||
+    data.acknowledgement !== undefined ||
+    data.readback !== undefined ||
+    data.diagnostic !== undefined ||
+    data.recovery !== undefined ||
+    data.dispatched === true ||
+    (data.stage !== undefined && data.stage !== "preflight")
+  ) {
+    return fail(
+      "Contact create dry-run returned contradictory preview/mutation evidence.",
+      "CASE_DRY_RUN_FAILED",
+    );
+  }
+  assertWriteIdentityBinding(
+    data,
+    context,
+    contactId,
+    userId,
+    expectedEnvironment,
+    requestId,
+    contentDigest,
+    "CASE_DRY_RUN_FAILED",
+    "Contact create dry-run binding drifted from the candidate request.",
+  );
+}
+
+export function validateCommit(
+  report: JsonRecord,
+  contactId: string,
+  userId: string,
+  expectedEnvironment: string,
+  requestId: string,
+  contentDigest: string,
+): void {
+  const checked = validateTypedV4MutationEnvelope(report, {
+    cliType: "contact",
+    action: "create",
+    expectedId: contactId,
+    expectedVersion: "00.00.001",
+    expectedUserId: userId,
+    expectedOrigin: expectedEnvironment,
+    expectedRequestId: requestId,
+    expectedContentDigest: contentDigest,
+    requireExactEnvironment: true,
+  });
+  if (!checked.ok) {
+    return fail(checked.message, checked.code);
   }
 }
 
 export function validatePostwriteVerify(
   report: JsonRecord,
-  checks: JsonRecord[],
-  inputPath: string,
+  diskContent: JsonRecord,
+  diskFact: ArtifactFact,
+  expectedOutputPath: string,
+  expectedEnvironment: string,
   contactId: string,
   userId: string,
   payloadSha256: string,
 ): void {
-  exactInput(report, inputPath, "postwrite-verify");
-  const counts = recordAt(report.counts, "postwrite counts");
-  const blockers = arrayAt(report.blockers, "postwrite blockers");
-  const readbacks = checks.filter(
-    (check) => check.role === "root" && String(check.path ?? "").endsWith("#readback"),
+  const { data, context, completeness, artifacts } = assertCompletedEnvelope(
+    report,
+    "dataset contact get",
+    "dataset_read",
+    "CASE_READBACK_FAILED",
+    "Postwrite contact readback did not complete cleanly.",
   );
-  const readback = readbacks[0];
+  assertEnvironmentMatches(
+    context,
+    expectedEnvironment,
+    "CASE_READBACK_FAILED",
+    "Postwrite readback environment did not match the target project.",
+  );
+  const effectiveInput = recordAt(context.effectiveInput, "postwrite effectiveInput");
+  const subject = recordAt(data.subject, "postwrite subject");
+  const matchingArtifact = artifacts.find(
+    (entry) =>
+      isRecord(entry) &&
+      entry.purpose === "complete_result" &&
+      typeof entry.path === "string" &&
+      path.resolve(entry.path) === path.resolve(expectedOutputPath) &&
+      entry.bytes === diskFact.bytes,
+  );
   if (
-    report.status !== "passed_remote_verification" ||
-    report.root_policy !== "candidate" ||
-    numberAt(counts.blockers, "postwrite blockers") !== 0 ||
-    numberAt(counts.root_readback_checks, "root readbacks") !== 1 ||
-    numberAt(counts.root_payload_mismatches, "payload mismatches") !== 0 ||
-    blockers.length !== 0 ||
-    checks.some((check) => check.status !== "ok") ||
-    readbacks.length !== 1 ||
-    readback?.row_index !== 0 ||
-    readback.table !== "contacts" ||
-    readback.id !== contactId ||
-    readback.version !== "00.00.001" ||
-    readback.status !== "ok" ||
-    readback.remote_user_id !== userId ||
-    readback.remote_state_code !== 0 ||
-    readback.local_payload_sha256 !== payloadSha256 ||
-    readback.remote_payload_sha256 !== payloadSha256
+    effectiveInput.type !== "contact" ||
+    effectiveInput.action !== "get" ||
+    !hasUnfilteredProbeInput(effectiveInput) ||
+    effectiveInput.id !== contactId ||
+    effectiveInput.version !== "00.00.001" ||
+    !hasSingleGetCompleteness(completeness) ||
+    !matchingArtifact ||
+    !hasConsistentGetSubject(context, subject) ||
+    subject.type !== "contact" ||
+    subject.id !== contactId ||
+    subject.version !== "00.00.001" ||
+    subject.owner !== userId ||
+    subject.stateCode !== 0 ||
+    sha256Json(diskContent) !== payloadSha256
   ) {
     return fail(
-      checks.some((check) => check.status !== "ok")
-        ? "Postwrite verification contains a non-ok verification check."
-        : "Postwrite verification did not prove the unique owner draft.",
+      "Postwrite verification did not prove the unique owner draft.",
       "CASE_READBACK_FAILED",
+    );
+  }
+  if (data.content !== undefined && stableJson(data.content) !== stableJson(diskContent)) {
+    return fail(
+      "CLI stdout and disk report differ at postwrite-verify.",
+      "CASE_DISK_REPORT_MISMATCH",
     );
   }
 }
 
-export function hardenTree(root: string): void {
-  if (process.platform === "win32" || !existsSync(root)) return;
-  const visit = (directory: string): void => {
-    chmodSync(directory, 0o700);
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) visit(entryPath);
-      else if (entry.isFile()) chmodSync(entryPath, 0o600);
-    }
-  };
-  visit(root);
+export function validatePostwriteUniqueVersion(
+  report: JsonRecord,
+  contactId: string,
+  userId: string,
+  expectedEnvironment: string,
+): void {
+  const { data, context, completeness } = assertCompletedEnvelope(
+    report,
+    "dataset contact versions",
+    "datasets_listed",
+    "CASE_READBACK_FAILED",
+    "Postwrite version uniqueness probe did not complete cleanly.",
+  );
+  assertEnvironmentMatches(
+    context,
+    expectedEnvironment,
+    "CASE_READBACK_FAILED",
+    "Postwrite version uniqueness probe environment did not match the target project.",
+  );
+  const effectiveInput = recordAt(context.effectiveInput, "postwrite versions effectiveInput");
+  const items = arrayAt(data.items, "postwrite versions items");
+  const only = items.length === 1 && isRecord(items[0]) ? items[0] : null;
+  if (
+    effectiveInput.type !== "contact" ||
+    effectiveInput.action !== "versions" ||
+    effectiveInput.id !== contactId ||
+    !hasUnfilteredProbeInput(effectiveInput) ||
+    numberAt(effectiveInput.limit, "postwrite versions limit") !== 2 ||
+    numberAt(completeness.returned, "postwrite versions returned") !== 1 ||
+    numberAt(completeness.total, "postwrite versions total") !== 1 ||
+    completeness.hasMore !== false ||
+    completeness.nextCursor !== null ||
+    completeness.truncated !== false ||
+    data.subject !== undefined ||
+    data.content !== undefined ||
+    context.subjects !== undefined ||
+    Object.keys(data).some((k) => k !== "items") ||
+    !only ||
+    only.type !== "contact" ||
+    only.id !== contactId ||
+    only.version !== "00.00.001" ||
+    only.owner !== userId ||
+    only.stateCode !== 0
+  ) {
+    return fail(
+      "Postwrite version uniqueness probe did not prove one unique owner draft.",
+      "CASE_READBACK_FAILED",
+    );
+  }
 }

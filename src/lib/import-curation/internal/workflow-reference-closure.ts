@@ -6,13 +6,7 @@ import {
   supportDatasetTypes,
 } from "./dataset-types.ts";
 import { externalizeImportTraceMetadata } from "./prewrite-cleanup.ts";
-import {
-  asText,
-  ensureArray,
-  fileExists,
-  repoRelativePath,
-  resolveRepoPath,
-} from "./runtime-io.ts";
+import { asText, ensureArray, repoRelativePath, resolveRepoPath } from "./runtime-io.ts";
 import { foundryTraceSummary } from "./trace-summary.ts";
 import {
   type DatasetReference,
@@ -31,13 +25,18 @@ import {
 } from "./workflow-context-types.ts";
 import { normalizeDryRunOperation } from "./workflow-dry-run-context.ts";
 import { prewriteIdentityBlockers } from "./workflow-identity-preflight.ts";
-import { readJsonLines } from "./workflow-patch-collect.ts";
 import {
   hasImportOnlyTrace,
   patchEvidenceForRow,
   tracePatchEvidenceBlockers,
 } from "./workflow-patch-evidence-context.ts";
 import { jsonPointerToken } from "./workflow-semantic-actions.ts";
+import { PRECEDING_VERSION_REF_RE } from "./workflow-evidence-primitives.ts";
+import {
+  TYPED_V4_REMOTE_VERIFY_SCHEMA,
+  isAllowedRemoteReferenceCheck,
+  readRemoteVerifyCheckRows,
+} from "./workflow-remote-verify-contract.ts";
 export {
   buildFullContextAiCompletionBlockers,
   sourceContactRewriteSemanticEvidenceCount,
@@ -63,6 +62,7 @@ export interface BuildReferenceClosureOptions {
   provenReferenceKeys?: Set<string>;
   unresolvedReferenceKeys?: Set<string>;
   allowAccountLocalSupportAndElementary?: boolean;
+  targetUserId?: string | null;
 }
 
 export interface WriteCandidateOptions {
@@ -77,6 +77,7 @@ export interface WriteCandidateOptions {
   curationGateProvided: boolean;
   dryRun: DryRunContexts;
   remoteVerifyBlockers: Set<string>;
+  remoteRootCheck?: JsonRecord | null;
   targetUserId: string;
   cleanupStatus: unknown;
   patchApplyContext?: PatchApplyContextLike | null;
@@ -233,38 +234,53 @@ export function remoteVerifyChecks(
   repoRoot: string,
   remoteVerifyArtifact?: RemoteVerifyArtifact | null,
 ): JsonRecord[] {
-  const value = remoteVerifyArtifact?.value;
-  const checks = ensureArray(value?.checks) as JsonRecord[];
-  if (checks.length > 0) return checks;
-  const checksFile = asRecord(value?.files).checks;
-  const checksPath = resolveRepoPath(repoRoot, checksFile as string | null | undefined);
-  return checksPath && fileExists(checksPath) ? (readJsonLines(checksPath) as JsonRecord[]) : [];
+  const result = readRemoteVerifyCheckRows(repoRoot, remoteVerifyArtifact?.value ?? null);
+  if (!result.readable || result.conflict) return [];
+  return result.rows;
 }
 
 export function remoteVerifiedReferenceKeys(
   repoRoot: string,
   remoteVerifyArtifact?: RemoteVerifyArtifact | null,
-  { acceptExactExistingOutdated = false }: { acceptExactExistingOutdated?: boolean } = {},
+  {
+    acceptExactExistingOutdated = false,
+    targetUserId = null,
+    allowPrecedingOutdated = true,
+  }: {
+    acceptExactExistingOutdated?: boolean;
+    targetUserId?: string | null;
+    allowPrecedingOutdated?: boolean;
+  } = {},
 ): Set<string> {
-  // `version_outdated` is returned by the CLI remote-verify ONLY when the exact
-  // referenced version EXISTS remotely but a newer version is also published
-  // (otherwise the status would be `missing_version`). For a *reference* row the
-  // referenced dataset existing at that exact version is sufficient proof of the
-  // write dependency closure — the "use latest" preference is a publish-quality
-  // concern, not a reference-integrity one. Under the BAFU My Data override we
-  // accept such references (e.g. account-local FP/UG at state_code=0 referenced
-  // at their source version while a 01.00.000 row also exists).
+  const value = remoteVerifyArtifact?.value;
+  if (!value) return new Set();
+  const checks = remoteVerifyChecks(repoRoot, remoteVerifyArtifact);
+  const effectiveTargetUser = asText(targetUserId) || asText(value.target_user_id) || null;
+  const requireTypedState = value.schema === TYPED_V4_REMOTE_VERIFY_SCHEMA;
+  if (
+    requireTypedState &&
+    (value.status !== "passed_remote_verification" ||
+      (Array.isArray(value.blockers) && value.blockers.length > 0) ||
+      checks.some((check) => asText(check?.role) === "root" && asText(check?.status) !== "ok"))
+  ) {
+    return new Set();
+  }
   const acceptableStatuses = acceptExactExistingOutdated
     ? new Set(["ok", "version_outdated"])
     : new Set(["ok"]);
   return new Set(
-    remoteVerifyChecks(repoRoot, remoteVerifyArtifact)
+    checks
       .filter(
         (check) =>
           asText(check?.role) === "reference" &&
           acceptableStatuses.has(asText(check?.status)) &&
           asText(check?.table) &&
-          asText(check?.id),
+          asText(check?.id) &&
+          isAllowedRemoteReferenceCheck(check, {
+            targetUserId: effectiveTargetUser,
+            requireTypedState,
+            allowPrecedingOutdated,
+          }),
       )
       .map((check) =>
         referenceKey({
@@ -310,10 +326,18 @@ export function buildReferenceClosureBlockers({
   provenReferenceKeys = new Set(),
   unresolvedReferenceKeys = new Set(),
   allowAccountLocalSupportAndElementary = false,
+  targetUserId = null,
 }: BuildReferenceClosureOptions): JsonRecord[] {
   const plannedRootKeys = plannedRootReferenceKeys(rows, datasetType);
   const remoteOkKeys = remoteVerifiedReferenceKeys(repoRoot, remoteVerifyArtifact, {
     acceptExactExistingOutdated: allowAccountLocalSupportAndElementary,
+    targetUserId,
+    allowPrecedingOutdated: false,
+  });
+  const remotePrecedingOkKeys = remoteVerifiedReferenceKeys(repoRoot, remoteVerifyArtifact, {
+    acceptExactExistingOutdated: allowAccountLocalSupportAndElementary,
+    targetUserId,
+    allowPrecedingOutdated: true,
   });
   const blockers: JsonRecord[] = [];
   const seen = new Set();
@@ -340,9 +364,12 @@ export function buildReferenceClosureBlockers({
         continue;
       }
       const key = referenceKey(ref);
+      const remoteSatisfied =
+        remoteOkKeys.has(key) ||
+        (PRECEDING_VERSION_REF_RE.test(ref.path) && remotePrecedingOkKeys.has(key));
       if (
         plannedRootKeys.has(key) ||
-        remoteOkKeys.has(key) ||
+        remoteSatisfied ||
         provenReferenceKeys.has(key) ||
         unresolvedReferenceKeys.has(key)
       ) {
@@ -409,16 +436,26 @@ function resolveDryRunCandidateStatus(
   key: string,
   invalidDryRunReport: boolean,
   blockers: JsonRecord[],
+  remoteRootCheck: JsonRecord | null = null,
 ): { dryRunStatus: string; operation: unknown; dryRunEvidence: JsonRecord | null } {
   if (invalidDryRunReport) {
     return { dryRunStatus: "invalid_report", operation: null, dryRunEvidence: null };
   }
+  const resolveFlowOperation = (row: JsonRecord): unknown => {
+    const normalized = normalizeDryRunOperation(row.operation);
+    if (normalized !== "validation_prepared" || !remoteRootCheck) return normalized;
+    if (remoteRootCheck.exact_version === null) return "insert";
+    if (typeof remoteRootCheck.exact_version === "string" && remoteRootCheck.exact_version.trim()) {
+      return "update_existing";
+    }
+    return normalized;
+  };
   const source =
     datasetType === "flow"
       ? {
           success: dryRun.flow?.success?.get(key),
           failure: dryRun.flow?.failures?.get(key),
-          operation: (row: JsonRecord) => normalizeDryRunOperation(row.operation),
+          operation: resolveFlowOperation,
           failureMessage: "flow publish-version dry-run reported this row as failed.",
         }
       : datasetType === "process" || datasetType === "lifecyclemodel"
@@ -439,12 +476,16 @@ function resolveDryRunCandidateStatus(
               failureMessage: "dataset save-draft dry-run reported this support row as failed.",
             }
           : null;
-  if (source?.success) {
-    return {
-      dryRunStatus: "success",
-      operation: source.operation(source.success),
-      dryRunEvidence: source.success,
-    };
+  if (source?.success && source?.failure) {
+    const reasons = failureReasons(source.failure);
+    blockers.push({
+      code: "dry_run_conflicting_evidence",
+      stage: "dry_run",
+      message:
+        "Dry-run evidence contains both success and failure records for the same row identity.",
+      reasons,
+    });
+    return { dryRunStatus: "failure", operation: null, dryRunEvidence: { reasons } };
   }
   if (source?.failure) {
     const reasons = failureReasons(source.failure);
@@ -455,6 +496,13 @@ function resolveDryRunCandidateStatus(
       reasons,
     });
     return { dryRunStatus: "failure", operation: null, dryRunEvidence: { reasons } };
+  }
+  if (source?.success) {
+    return {
+      dryRunStatus: "success",
+      operation: source.operation(source.success),
+      dryRunEvidence: source.success,
+    };
   }
   blockers.push({
     code: "dry_run_evidence_missing",
@@ -476,6 +524,7 @@ export function buildWriteCandidateItem({
   curationGateProvided,
   dryRun,
   remoteVerifyBlockers,
+  remoteRootCheck = null,
   targetUserId,
   cleanupStatus,
   patchApplyContext,
@@ -597,6 +646,7 @@ export function buildWriteCandidateItem({
     key,
     invalidDryRunReport,
     blockers,
+    remoteRootCheck,
   );
 
   const traceSummary = foundryTraceSummary({

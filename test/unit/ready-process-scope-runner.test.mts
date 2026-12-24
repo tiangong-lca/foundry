@@ -314,7 +314,7 @@ test("ready process runner executes artifact-bound specs concurrently with input
   const rawReport = await runner.run({
     processBundlesDir,
     libraryResolutionPath,
-    resolution,
+    resolution: { ...resolution, ready_scope_ids: [...resolution.ready_scope_ids, "raw-scope"] },
     scopeFile: rawScopeFile,
     outDir: rawOutDir,
     parallel: 2,
@@ -331,5 +331,26 @@ test("ready process runner executes artifact-bound specs concurrently with input
   assert.match(
     String((rawCheckpoint.command_stages as JsonRecord[])[0].error),
     /CommandSpec must contain exact keys/u,
+  );
+
+  // Scope with state:"ready" absent from resolution.ready_scope_ids is deferred as scope_not_ready
+  const unlistedOutDir = path.join(fixtureRoot, "unlisted-run");
+  const unlistedReport = await runner.run({
+    processBundlesDir,
+    libraryResolutionPath,
+    resolution,
+    scopeFile: rawScopeFile,
+    outDir: unlistedOutDir,
+    parallel: 2,
+    commit: true,
+    dryRun: false,
+    commandCwd: "/controlled-cwd",
+    commandEnvironment: fixedEnvironment,
+    cliPackage: "@tiangong-lca/cli@0.1.3",
+  });
+  assert.equal(unlistedReport.status, "completed_with_deferred_scopes");
+  assert.equal(
+    readJsonLines(path.join(unlistedOutDir, "scope-checkpoints.jsonl"))[0].reason,
+    "scope_not_ready",
   );
 });

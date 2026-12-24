@@ -1,5 +1,13 @@
 import type { FoundryArtifactFact, FoundryCommandSpec } from "../foundry-command-spec.ts";
 import {
+  handoffCommitCandidates,
+  handoffCommitCandidatesForSpec,
+  handoffVerifyTargets,
+  resolveFreshHandoffReportPath,
+  snapshotHandoffReportPaths,
+} from "../finalize-owners/handoff-report-freshness.ts";
+import { assertQualifiedHandoffCommandSpecs } from "../finalize-owners/typed-cli-v4-stage.ts";
+import {
   summarizeSameIdentityCommitFailures,
   type SameIdentityCommitFailureSummary,
 } from "../same-identity-commit-recovery.ts";
@@ -57,6 +65,9 @@ export interface BatchPostWriteHandoffAdapter {
     verifyReportPath: string;
     outDir: string;
     repoRoot: string;
+    expectedEnvironment?: string | null;
+    expectedUserId?: string | null;
+    expectedStateCode?: number | null;
   }) => BatchPostWriteAcceptedDiffResult;
 }
 
@@ -128,91 +139,6 @@ function collectReportCodes(
   return codes;
 }
 
-function firstExistingPath(
-  candidates: unknown[],
-  adapter: BatchPostWriteHandoffAdapter,
-): string | null {
-  return candidates.map(adapter.resolveRepoPath).find(adapter.fileExists) ?? null;
-}
-
-function findReportFile(
-  rootDir: unknown,
-  predicate: (filePath: string) => boolean,
-  adapter: BatchPostWriteHandoffAdapter,
-): string | null {
-  return adapter.findFiles(rootDir, predicate)[0] ?? null;
-}
-
-function commitReportForHandoffPlan(
-  handoffPlan: BatchPostWriteHandoffJsonRecord,
-  adapter: BatchPostWriteHandoffAdapter,
-): string | null {
-  const expectedDir = adapter.resolveRepoPath(
-    jsonRecord(handoffPlan.files).expected_commit_report_dir,
-  );
-  return (
-    firstExistingPath(
-      [
-        adapter.joinPath(
-          expectedDir || "",
-          "process-save-draft",
-          "outputs",
-          "save-draft-rpc",
-          "summary.json",
-        ),
-        adapter.joinPath(
-          expectedDir || "",
-          "support-save-draft",
-          "outputs",
-          "dataset-save-draft",
-          "summary.json",
-        ),
-        adapter.joinPath(
-          expectedDir || "",
-          "contact-save-draft",
-          "outputs",
-          "dataset-save-draft",
-          "summary.json",
-        ),
-        adapter.joinPath(
-          expectedDir || "",
-          "source-save-draft",
-          "outputs",
-          "dataset-save-draft",
-          "summary.json",
-        ),
-        adapter.joinPath(expectedDir || "", "flow-publish-version", "outputs", "summary.json"),
-      ],
-      adapter,
-    ) ??
-    findReportFile(
-      expectedDir,
-      (filePath) => /(?:summary|sync_report)\.json$/u.test(adapter.basename(filePath)),
-      adapter,
-    )
-  );
-}
-
-function verifyReportForHandoffPlan(
-  handoffPlan: BatchPostWriteHandoffJsonRecord,
-  adapter: BatchPostWriteHandoffAdapter,
-): string | null {
-  const expectedDir = adapter.resolveRepoPath(
-    jsonRecord(handoffPlan.files).expected_post_write_verify_dir,
-  );
-  return (
-    firstExistingPath(
-      [adapter.joinPath(expectedDir || "", "outputs", "remote-verification-report.json")],
-      adapter,
-    ) ??
-    findReportFile(
-      expectedDir,
-      (filePath) => adapter.basename(filePath) === "remote-verification-report.json",
-      adapter,
-    )
-  );
-}
-
 export function createBatchPostWriteHandoffService(
   adapter: BatchPostWriteHandoffAdapter,
 ): BatchPostWriteHandoffService {
@@ -255,15 +181,14 @@ export function createBatchPostWriteHandoffService(
   function commitFailuresAllAlreadyExist(
     handoffPlan: BatchPostWriteHandoffJsonRecord,
   ): BatchPostWriteCommitFailureSummary {
-    const expectedDir = adapter.resolveRepoPath(
-      jsonRecord(handoffPlan.files).expected_commit_report_dir,
-    );
-    if (!expectedDir) return { accepted: false, alreadyExists: 0, otherFailures: 0 };
-    const summaries = adapter.findFiles(expectedDir, (filePath) =>
-      /(?:summary|sync_report)\.json$/u.test(adapter.basename(filePath)),
-    );
+    const candidates = handoffCommitCandidates(
+      handoffPlan,
+      adapter.resolveRepoPath,
+      adapter.joinPath,
+    ).filter((p) => adapter.fileExists(p));
+    if (candidates.length === 0) return { accepted: false, alreadyExists: 0, otherFailures: 0 };
     const reports: BatchPostWriteHandoffJsonRecord[] = [];
-    for (const summaryPath of summaries) {
+    for (const summaryPath of candidates) {
       try {
         reports.push(adapter.readJson(summaryPath));
       } catch {
@@ -371,14 +296,41 @@ export function createBatchPostWriteHandoffService(
     let checkedCommitSpec: FoundryCommandSpec;
     try {
       checkedCommitSpec = adapter.assertCommandSpecArtifactsCurrent(commitSpec);
+      adapter.assertCommandSpecArtifactsCurrent(verifySpec);
+      assertQualifiedHandoffCommandSpecs(checkedCommitSpec, verifySpec, {
+        repoRoot: adapter.repoRoot,
+        env: adapter.environment,
+        resolveArtifactPath: adapter.resolveRepoPath,
+        handoffPlan,
+      });
     } catch (error) {
       blockers.push({
         code: "commit_handoff_artifact_binding_failed",
-        message: `${label} commit CommandSpec artifact binding failed before spawn: ${String(error instanceof Error ? error.message : error)}`,
+        message: `${label} handoff CommandSpec qualification failed before spawn: ${String(error instanceof Error ? error.message : error)}`,
         handoff_plan: adapter.repoRelative(handoffPlanPath),
       });
       return { status: "failed", blockers, stages, handoffPlan, commit_dispatched: false };
     }
+    const commitCandidates = handoffCommitCandidatesForSpec(
+      checkedCommitSpec,
+      adapter.resolveRepoPath,
+      adapter.joinPath,
+      { repoRoot: adapter.repoRoot, cwd: adapter.repoRoot, env: adapter.environment },
+    );
+    const verifyTargets = handoffVerifyTargets(
+      handoffPlan,
+      adapter.resolveRepoPath,
+      adapter.joinPath,
+    );
+    if (commitCandidates.length === 0 || !verifyTargets.report) {
+      blockers.push({
+        code: "commit_handoff_report_route_unresolved",
+        message: `${label} handoff lacks resolvable commit or post-write verify report targets before spawn.`,
+        handoff_plan: adapter.repoRelative(handoffPlanPath),
+      });
+      return { status: "failed", blockers, stages, handoffPlan, commit_dispatched: false };
+    }
+    const commitPreSnap = snapshotHandoffReportPaths(commitCandidates, adapter);
     const commitStage = await adapter.runStage({
       stage: `${label}.commit`,
       logDir,
@@ -386,12 +338,19 @@ export function createBatchPostWriteHandoffService(
     });
     const commitDispatched = commitStage.spawned !== false;
     const commitReportPath = commitDispatched
-      ? commitReportForHandoffPlan(handoffPlan, adapter)
+      ? resolveFreshHandoffReportPath(commitCandidates, commitPreSnap, adapter)
       : null;
     stages.push({ ...commitStage, report: adapter.repoRelative(commitReportPath) });
+    let sameIdRecoveryStage: BatchPostWriteHandoffJsonRecord | null = null;
     if (!commitDispatched || commitStage.exit_code !== 0 || !commitReportPath) {
-      const idempotent =
-        commitDispatched && commitReportPath ? commitFailuresAllAlreadyExist(handoffPlan) : null;
+      let idempotent: BatchPostWriteCommitFailureSummary | null = null;
+      if (commitDispatched && commitReportPath) {
+        try {
+          idempotent = summarizeSameIdentityCommitFailures([adapter.readJson(commitReportPath)]);
+        } catch {
+          idempotent = null;
+        }
+      }
       if (!idempotent?.accepted) {
         blockers.push({
           code: "commit_handoff_command_failed",
@@ -410,13 +369,15 @@ export function createBatchPostWriteHandoffService(
           commit_dispatched: commitDispatched,
         };
       }
-      stages.push({
+      const recoveryRecord: BatchPostWriteHandoffJsonRecord = {
         stage: `${label}.commit.accepted_existing_support`,
-        status: "accepted",
+        status: "pending_exact_readback",
         report: adapter.repoRelative(commitReportPath),
         reused_existing_rows: idempotent.alreadyExists,
         message: `${label} commit reused ${idempotent.alreadyExists} support row(s) that already exist with the same id and version; references resolve to the present datasets and are confirmed by post-write verification.`,
-      });
+      };
+      sameIdRecoveryStage = recoveryRecord;
+      stages.push(recoveryRecord);
     }
 
     let verifyReportPath: string | null = null;
@@ -426,10 +387,8 @@ export function createBatchPostWriteHandoffService(
     let verifyRetryReason: string | null = null;
     const maxVerifyAttempts = retryAttempts();
     for (let attempt = 1; attempt <= maxVerifyAttempts; attempt += 1) {
-      const verifyStageName =
-        attempt === 1
-          ? `${label}.post_write_verify`
-          : `${label}.post_write_verify.retry_${attempt}`;
+      const verifyStageName = `${label}.post_write_verify${attempt === 1 ? "" : `.retry_${attempt}`}`;
+      const verifyPreSnap = snapshotHandoffReportPaths(verifyTargets.watch, adapter);
       let verifyStage: BatchPostWriteHandoffStageResult;
       try {
         verifyStage = await runCommandSpecStage(verifyStageName, verifySpec, logDir);
@@ -441,7 +400,16 @@ export function createBatchPostWriteHandoffService(
         });
         return { status: "failed", blockers, stages, handoffPlan, commit_dispatched: true };
       }
-      verifyReportPath = verifyReportForHandoffPlan(handoffPlan, adapter);
+      const verifySpawned = verifyStage.spawned !== false;
+      verifyReportPath =
+        verifySpawned && verifyTargets.report
+          ? resolveFreshHandoffReportPath(
+              [verifyTargets.report],
+              verifyPreSnap,
+              adapter,
+              () => verifyTargets.checks,
+            )
+          : null;
       verifyExitCode = verifyStage.exit_code;
       verifyAttempts = attempt;
       const stageRecord: BatchPostWriteHandoffStageResult = {
@@ -451,16 +419,30 @@ export function createBatchPostWriteHandoffService(
         max_attempts: maxVerifyAttempts,
       };
       stages.push(stageRecord);
+      if (!verifySpawned) break;
       verifyAccepted = verifyStage.exit_code === 0 && Boolean(verifyReportPath);
       if (
         verifyStage.exit_code !== 0 &&
         verifyReportPath &&
+        !sameIdRecoveryStage &&
         adapter.traceHashNormalizationAllowed(handoffPlan)
       ) {
+        const ref = adapter.asText(handoffPlan.verified_project_ref);
+        const rawState = handoffPlan.expected_state_code ?? handoffPlan.state_code;
+        const parsedState =
+          typeof rawState === "number"
+            ? rawState
+            : typeof rawState === "string" && /^\d+$/u.test(rawState.trim())
+              ? Number(rawState.trim())
+              : Number.NaN;
         const acceptedVerify = adapter.acceptTraceHashOnlyRemoteVerificationMismatch({
           verifyReportPath,
           outDir,
           repoRoot: adapter.repoRoot,
+          expectedEnvironment: ref ? `https://${ref}.supabase.co` : null,
+          expectedUserId:
+            adapter.asText(handoffPlan.verified_user_id ?? handoffPlan.target_user_id) || null,
+          expectedStateCode: Number.isInteger(parsedState) ? parsedState : null,
         });
         if (acceptedVerify.accepted) {
           verifyReportPath = acceptedVerify.verifyReportPath;
@@ -540,6 +522,7 @@ export function createBatchPostWriteHandoffService(
         commit_dispatched: true,
       };
     }
+    if (sameIdRecoveryStage) sameIdRecoveryStage.status = "accepted";
 
     return {
       status: "completed",

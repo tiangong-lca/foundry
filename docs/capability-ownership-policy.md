@@ -21,8 +21,8 @@ checkPaths:
   - src/commands/**
   - src/lib/**
 lastReviewedAt: 2026-12-24
-lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
-lastReviewedNote: "Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; control-plane, runtime, and distribution contracts remain unchanged."
+lastReviewedCommit: 262716a2371f0b83186f2dc4c3412f29f1be6f74
+lastReviewedNote: "Foundry #419 migrated production-contact-draft and Dev-CLI dry-run/remote-verify/accepted-diff adapters to installed @tiangong-lca/cli@0.4.6 with fail-closed pre-spawn legacy batch guards and aligned README/AGENTS commands. Public runtime, authorization, and no-replay contracts are unchanged."
 ---
 
 # Capability Ownership Policy
@@ -106,7 +106,7 @@ Foundry also owns portability and fail-closed handling of its local artifact pat
 
 Foundry owns the `tiangong-foundry.command-spec.v1` handoff envelope: strict executable/argv validation, duplicate critical-flag rejection, reader-only display rendering, command hashing, and exact input artifact facts. The published CLI still owns the command's remote behavior. Foundry runners may execute only the parsed executable and argv with `shell=false`, after rechecking bound artifact bytes.
 
-Profile-gated batch commit does not change ownership: Foundry may decide that an exact scope has passed policy and handoff gates, but the actual mutation command remains an official CLI/platform command executed under an account guard. Foundry's default platform invocation is the exact installed CLI package, `pnpm exec tiangong-lca ...`; credential-scoped account execution additionally requires its CLI 0.1.24 intent-bound identity receipt. Local CLI binary overrides are only explicit operator/test state, not the workflow contract.
+Profile-gated batch commit does not change ownership: Foundry may decide that an exact scope has passed policy and handoff gates, but the actual mutation command remains an official CLI/platform command executed under an account guard. Foundry's default platform invocation is the exact installed CLI package, `pnpm exec tiangong-lca ...`; credential-scoped account execution additionally requires its CLI 0.4.6 intent-bound identity receipt. Local CLI binary overrides are only explicit operator/test state, not the workflow contract.
 
 The supported library boundary is `@tiangong-lca/cli/command-spec`, `@tiangong-lca/cli/batch`, and `@tiangong-lca/cli/auth-identity-receipt`. Generic contracts, scheduling, run locks, and strict receipt parsing remain CLI-owned; Foundry owns semantic adapters and test-only fixture materialization. A private package file is never an ownership fallback.
 

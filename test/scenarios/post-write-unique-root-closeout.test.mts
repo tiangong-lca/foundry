@@ -96,21 +96,37 @@ test("post-write closeout accepts CLI canonical payload hashes for non-lexical T
   const checksFile = path.join(repoRoot, readJson(fixture.verifyReport).files.checks);
   writeJsonLines(
     checksFile,
-    rows.map((row, rowIndex) => {
+    rows.flatMap((row, rowIndex) => {
       const payloadSha = sha256Text(canonicalJson(row));
-      return {
-        role: "root",
-        table: "processes",
-        id: `p${rowIndex + 1}`,
-        version: "00.00.001",
-        path: `processes/${rowIndex}#readback`,
-        status: "ok",
-        local_payload_sha256: payloadSha,
-        remote_payload_sha256: payloadSha,
-        remote_user_id: targetUserId,
-        remote_state_code: 0,
-        row_index: rowIndex,
-      };
+      return [
+        {
+          role: "root",
+          table: "processes",
+          id: `p${rowIndex + 1}`,
+          version: "00.00.001",
+          path: "/processDataSet",
+          status: "ok",
+          exact_version: "00.00.001",
+          latest_version: "00.00.001",
+          remote_user_id: targetUserId,
+          remote_state_code: 0,
+          row_index: rowIndex,
+        },
+        {
+          role: "root",
+          table: "processes",
+          id: `p${rowIndex + 1}`,
+          version: "00.00.001",
+          path: `processes/${rowIndex}#readback`,
+          status: "ok",
+          exact_version: "00.00.001",
+          local_payload_sha256: payloadSha,
+          remote_payload_sha256: payloadSha,
+          remote_user_id: targetUserId,
+          remote_state_code: 0,
+          row_index: rowIndex,
+        },
+      ];
     }),
   );
 

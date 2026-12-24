@@ -42,6 +42,7 @@ import {
   executeFoundryCommandSpecSync,
   type FoundryCommandSpec,
 } from "../lib/foundry-command-spec.ts";
+import { writePrivateRedactedLog } from "../lib/finalize-owners/secret-redaction.ts";
 import { resolveFoundryRuntimePaths } from "../lib/foundry-runtime-paths.ts";
 import { resolveInstalledTiangongLcaCliPackage } from "../lib/foundry-runtime-utils.ts";
 import { resolveFoundryStageSpawnCommand } from "../lib/foundry-stage-invocation.ts";
@@ -222,7 +223,6 @@ function runFinalizeStage({
   logDir: string;
   label: string;
 }): ProcessScopeFinalizeStageResult {
-  fs.mkdirSync(logDir, { recursive: true });
   const invocation = resolveFoundryStageSpawnCommand(repoRoot, foundryEntryPath, command);
   const result = spawnSync(invocation.executable, invocation.args, {
     cwd: repoRoot,
@@ -231,13 +231,12 @@ function runFinalizeStage({
   });
   const stdoutLog = path.join(logDir, `${label}.stdout.log`);
   const stderrLog = path.join(logDir, `${label}.stderr.log`);
-  fs.writeFileSync(stdoutLog, result.stdout || "");
-  fs.writeFileSync(stderrLog, result.stderr || "");
+  writePrivateRedactedLog(stdoutLog, result.stdout || "");
+  writePrivateRedactedLog(stderrLog, result.stderr || "");
   return { result, stdoutLog, stderrLog };
 }
 
 function runCommandSpecStage({ stage, commandSpec, cwd, logDir }: CommandSpecStageInput) {
-  fs.mkdirSync(logDir, { recursive: true });
   const stdoutLog = path.join(logDir, `${stage}.stdout.log`);
   const stderrLog = path.join(logDir, `${stage}.stderr.log`);
   const result = executeFoundryCommandSpecSync(commandSpec, {
@@ -245,13 +244,12 @@ function runCommandSpecStage({ stage, commandSpec, cwd, logDir }: CommandSpecSta
     cwd,
     env: process.env,
   });
-  fs.writeFileSync(stdoutLog, result.stdout || "");
-  fs.writeFileSync(stderrLog, result.stderr || "");
+  writePrivateRedactedLog(stdoutLog, result.stdout || "");
+  writePrivateRedactedLog(stderrLog, result.stderr || "");
   return { result, stdoutLog, stderrLog };
 }
 
 function runArgvStage({ stage, argv, logDir }: ArgvStageInput) {
-  fs.mkdirSync(logDir, { recursive: true });
   const stdoutLog = path.join(logDir, `${stage}.stdout.log`);
   const stderrLog = path.join(logDir, `${stage}.stderr.log`);
   const invocation = resolveFoundryStageSpawnCommand(repoRoot, foundryEntryPath, argv);
@@ -260,8 +258,8 @@ function runArgvStage({ stage, argv, logDir }: ArgvStageInput) {
     env: process.env,
     encoding: "utf8",
   });
-  fs.writeFileSync(stdoutLog, result.stdout || "");
-  fs.writeFileSync(stderrLog, result.stderr || "");
+  writePrivateRedactedLog(stdoutLog, result.stdout || "");
+  writePrivateRedactedLog(stderrLog, result.stderr || "");
   return { result, stdoutLog, stderrLog };
 }
 

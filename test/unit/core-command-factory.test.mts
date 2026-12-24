@@ -261,7 +261,7 @@ test("core diagnostics retain surface/doctor envelopes and native filesystem or 
     ["legacy_aliases", "metadata_categories", "orphan_docs", "inbound_modules"],
   );
   const doctor = commands.doctor();
-  assert.deepEqual(Object.keys(doctor), [
+  const baseDoctorKeys = [
     "repo_root",
     "node",
     "workflow_check",
@@ -270,7 +270,14 @@ test("core diagnostics retain surface/doctor envelopes and native filesystem or 
     "surface_audit",
     "runtime_dirs",
     "import_profiles",
-  ]);
+  ];
+  const expectedDoctorKeys =
+    Array.isArray(doctor.warnings) &&
+    doctor.warnings.length === 1 &&
+    (doctor.warnings[0] as JsonObject)?.code === "workspace_cli_version_drift"
+      ? [...baseDoctorKeys, "warnings"]
+      : baseDoctorKeys;
+  assert.deepEqual(Object.keys(doctor), expectedDoctorKeys);
   assert.equal(doctor.node, process.version);
   assert.deepEqual(doctor.import_profiles, [{ id: "generic" }, { id: "fixture" }]);
 

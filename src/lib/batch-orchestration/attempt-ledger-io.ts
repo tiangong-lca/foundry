@@ -381,11 +381,30 @@ export function appendDurableJsonLine(
       fs.writeFileSync(fd, `${JSON.stringify(row)}\n`);
       fs.fsyncSync(fd);
     } catch (error) {
+      let truncated = false;
       try {
         fs.ftruncateSync(fd, beforeSize);
+        truncated = true;
         fs.fsyncSync(fd);
       } catch {
-        // Best-effort rollback of unsynced trailing bytes.
+        // Windows O_APPEND handles lack truncate rights; fall back via an identity-verified O_WRONLY fd.
+      }
+      if (!truncated) {
+        let tfd: number | null = null;
+        try {
+          const cur = lstatRegularOrMissing(filePath);
+          if (cur && sameFileIdentity(cur, opened)) {
+            tfd = fs.openSync(filePath, fs.constants.O_WRONLY | NO_FOLLOW);
+            if (sameFileIdentity(fs.fstatSync(tfd, { bigint: true }), opened)) {
+              fs.ftruncateSync(tfd, beforeSize);
+              fs.fsyncSync(tfd);
+            }
+          }
+        } catch {
+          // Best-effort rollback of unsynced trailing bytes.
+        } finally {
+          if (tfd !== null) fs.closeSync(tfd);
+        }
       }
       throw new ScopeLedgerPersistenceError(`Durable append failed for ${filePath}`, {
         cause: error,

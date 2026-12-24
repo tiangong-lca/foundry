@@ -29,13 +29,13 @@ checkPaths:
   - test/unit/task-authorization.test.mts
   - test/unit/task-profile-authority.test.mts
   - test/scenarios/foundry-execution-admission.test.mts
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: a3bbd72cbd23b16b7af25cff583614b836e25bcb
+lastReviewedAt: 2026-12-24
+lastReviewedCommit: 262716a2371f0b83186f2dc4c3412f29f1be6f74
 related:
   - docs/architecture.md
   - docs/safety-policy.md
   - docs/foundry-task-contracts.md
-lastReviewedNote: "Foundry #392 reviewed scientific repair. The v2 transport preserves the independent reviewer, approval and consumed-attempt recovery requirements."
+lastReviewedNote: "Foundry #419 migrated production-contact-draft and Dev-CLI dry-run/remote-verify/accepted-diff adapters to installed @tiangong-lca/cli@0.4.6 with fail-closed pre-spawn legacy batch guards and aligned README/AGENTS commands. Public runtime, authorization, and no-replay contracts are unchanged."
 ---
 
 # Task authorization

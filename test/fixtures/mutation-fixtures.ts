@@ -13,6 +13,7 @@ import {
 } from "./foundry-core.ts";
 import { contextFile } from "./full-context-fixtures.ts";
 import { processRowWithDeferredTrace } from "./row-builders.ts";
+import { writeTypedV4DryRunFixture } from "./typed-v4-evidence.ts";
 
 export function createMutationManifestFixture() {
   fs.rmSync(mutationFixtureRoot, { recursive: true, force: true });
@@ -90,45 +91,10 @@ export function createMutationManifestFixture() {
     findings: [],
   });
 
-  const progressJsonl = path.join(
-    mutationFixtureRoot,
-    "dry-run",
-    "outputs",
-    "save-draft-rpc",
-    "progress.jsonl",
-  );
-  const failuresJsonl = path.join(
-    mutationFixtureRoot,
-    "dry-run",
-    "outputs",
-    "save-draft-rpc",
-    "failures.jsonl",
-  );
-  writeJsonLines(progressJsonl, [
-    {
-      id: processId,
-      version: "00.00.001",
-      status: "prepared",
-      operation: "would_insert",
-    },
-  ]);
-  writeJsonLines(failuresJsonl, []);
-  const dryRunReport = path.join(
-    mutationFixtureRoot,
-    "dry-run",
-    "outputs",
-    "save-draft-rpc",
-    "summary.json",
-  );
-  writeJson(dryRunReport, {
-    status: "completed",
-    mode: "dry-run",
-    commit: false,
-    input_path: rel(rowsFile),
-    files: {
-      progress_jsonl: rel(progressJsonl),
-      failures_jsonl: rel(failuresJsonl),
-    },
+  const { dryRunReport } = writeTypedV4DryRunFixture({
+    outDir: path.join(mutationFixtureRoot, "dry-run"),
+    rowsFile,
+    datasetType: "process",
   });
 
   const cleanupReport = path.join(

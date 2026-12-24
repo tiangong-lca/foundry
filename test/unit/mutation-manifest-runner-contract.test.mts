@@ -139,6 +139,7 @@ test("mutation manifest preserves partition, proof, item, byte, and fail-closed 
         targetUserId: "44444444-4444-4444-8444-444444444444",
         outDir: "manifest",
       },
+      trustedContext: { evidenceContract: "legacy" },
     }),
   );
   assert.equal(result.status, "blocked");
@@ -214,6 +215,12 @@ test("mutation manifest preserves partition, proof, item, byte, and fail-closed 
     referenceRows.map(record),
   );
 
+  const rowsBytes = fs.readFileSync(rowsFile);
+  assert.deepEqual(result.final_rows_artifact, {
+    path: "rows/processes.jsonl",
+    bytes: rowsBytes.byteLength,
+    sha256: createHash("sha256").update(rowsBytes).digest("hex"),
+  });
   assert.equal(
     result.profile_rules_sha256,
     "2047748a9ee209d82e81fd1f8144a96b875c40c827c8c8513f029eca9b886ffc",
@@ -223,6 +230,14 @@ test("mutation manifest preserves partition, proof, item, byte, and fail-closed 
     .replace(/"generated_at_utc": "[^"]+"/u, '"generated_at_utc": "<timestamp>"');
   assert.equal(
     createHash("sha256").update(normalizedReport).digest("hex"),
+    "9893641d641cbf9b899d5240a9d28ee7c03b566be8fe4dc73c842d1b1784bae6",
+  );
+  const normalizedWithoutFinalRowsArtifact = normalizedReport.replace(
+    /  "final_rows_artifact": \{\n(?:    [^\n]+\n){3}  \},\n/u,
+    "",
+  );
+  assert.equal(
+    createHash("sha256").update(normalizedWithoutFinalRowsArtifact).digest("hex"),
     "64567990953ca1cf1d32b5561a7d0d360909d6dded09d5a8c05cb4b56a230804",
   );
   assert.equal(

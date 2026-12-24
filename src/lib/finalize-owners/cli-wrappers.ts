@@ -6,7 +6,17 @@ import process from "node:process";
 import { buildFoundryCurationQueue } from "../foundry-curation-queue.ts";
 import { applyTypedAuthoringPatch } from "../foundry-typed-authoring-patch.ts";
 import { runTypedDatasetQa } from "../foundry-typed-flow-qa.ts";
+import {
+  containsSecretMaterial,
+  formatRedactedCliError,
+  redactCredentialText,
+  redactDiagnosticValue,
+} from "./secret-redaction.ts";
 import { createFoundryIsolatedChildEnvironment } from "../foundry-runtime-environment.ts";
+import { isTypedV4CliRuntime } from "../cli-compatibility-capabilities.ts";
+import { resolveAuthoritativeExpectedOrigin } from "./typed-cli-v4-envelope.ts";
+import { runTypedV4DryRunStage } from "./typed-cli-v4-stage.ts";
+import { runTypedV4VerifyRemoteStage } from "./typed-cli-v4-remote-verify.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -102,19 +112,12 @@ export function createCliWrapperCommands({
     if (result.error) {
       throw result.error;
     }
+    const rawStdout = result.stdout || "";
     let report: JsonRecord;
     try {
-      report = JSON.parse(result.stdout || "{}") as JsonRecord;
+      report = JSON.parse(rawStdout || "{}") as JsonRecord;
     } catch {
-      throw new Error(
-        [
-          errorMessage,
-          result.stdout ? `stdout:\n${result.stdout}` : "",
-          result.stderr ? `stderr:\n${result.stderr}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      );
+      throw new Error(formatRedactedCliError(errorMessage, rawStdout, result.stderr || ""));
     }
     return {
       cliBin: cli.display,
@@ -122,7 +125,7 @@ export function createCliWrapperCommands({
       spawnArgs,
       exitCode,
       report,
-      stderr: result.stderr || "",
+      stderr: redactCredentialText(result.stderr || ""),
     };
   }
 
@@ -260,8 +263,11 @@ export function createCliWrapperCommands({
       cliArgs,
       "tiangong-lca dataset curation-queue build did not emit JSON.",
     );
+    const safeReport = containsSecretMaterial(JSON.stringify(report))
+      ? (redactDiagnosticValue(report) as JsonRecord)
+      : report;
     return {
-      ...report,
+      ...safeReport,
       foundry_wrapper: {
         command: cliBin,
         executable: cli.command,
@@ -356,8 +362,11 @@ export function createCliWrapperCommands({
       cliArgs,
       "tiangong-lca dataset patch apply did not emit JSON.",
     );
+    const safeReport = containsSecretMaterial(JSON.stringify(report))
+      ? (redactDiagnosticValue(report) as JsonRecord)
+      : report;
     return {
-      ...report,
+      ...safeReport,
       foundry_wrapper: {
         command: cliBin,
         executable: cli.command,
@@ -373,9 +382,40 @@ export function createCliWrapperCommands({
     };
   }
 
+  function runDatasetFinalizeCliStage(stage: string, argv: string[]) {
+    const qa = runDatasetQaStage(stage, argv);
+    if (qa) return qa;
+    const cli = resolveTiangongLcaCliCommand?.();
+    const dryRun = runTypedV4DryRunStage({ stage, argv, cli, localPath, runJsonCli });
+    if (dryRun) return dryRun;
+    if (
+      argv[0] === "dataset" &&
+      argv[1] === "verify-remote" &&
+      isTypedV4CliRuntime(cli?.package_version)
+    ) {
+      const originResolution = resolveAuthoritativeExpectedOrigin({
+        verifiedProjectRef: executionEnvironment.FOUNDRY_VERIFIED_PROJECT_REF,
+        apiBaseUrl: executionEnvironment.TIANGONG_LCA_API_BASE_URL,
+      });
+      if (originResolution.conflicts.length > 0) {
+        throw new Error(originResolution.conflicts[0].message);
+      }
+      return runTypedV4VerifyRemoteStage({
+        stage,
+        argv,
+        cli,
+        localPath,
+        runJsonCli,
+        expectedEnvironment: originResolution.origin,
+      });
+    }
+    return null;
+  }
+
   return {
     runDatasetCurationQueueBuild,
     runDatasetPatchApply,
     runDatasetQaStage,
+    runDatasetFinalizeCliStage,
   };
 }

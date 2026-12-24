@@ -106,6 +106,7 @@ export interface FinalizeStage extends JsonRecord {
   executable?: string;
   args?: string[];
   exit_code?: number;
+  spawned?: boolean;
   stderr?: string;
   report?: FinalizeStage | null;
   report_file?: string | null;
@@ -240,6 +241,8 @@ export interface FinalizeDependencies {
   };
   repoRelativePath: (filePath: string) => string;
   repoRoot: string;
+  executionEnvironment?: NodeJS.ProcessEnv;
+  resolveTiangongLcaCliCommand?: () => { package_version?: string | null } | undefined;
   reportFileFromCliStage: (
     stage: FinalizeStage,
     paths: string[],
@@ -304,7 +307,11 @@ export interface FinalizeDependencies {
     cliValidation?: { report: string; exit: number };
     options?: JsonRecord;
   }) => FinalizeStage;
-  runDatasetMutationManifest: (input: { repoRoot?: string; options?: JsonRecord }) => FinalizeStage;
+  runDatasetMutationManifest: (input: {
+    repoRoot?: string;
+    options?: JsonRecord;
+    trustedContext?: Record<string, unknown>;
+  }) => FinalizeStage;
   runFinalizeAutoCurationQueue: (input: {
     datasetType: string;
     rowsFile: string;
@@ -497,4 +504,31 @@ export function rowDatasetType(payload: DatasetRow, fallbackType: string): strin
   if (payload?.flowPropertyDataSet) return "flowproperty";
   if (payload?.unitGroupDataSet) return "unitgroup";
   return fallbackType;
+}
+
+export function resolveEffectiveFinalizeTargetUser(
+  options: FinalizeOptions,
+  env: NodeJS.ProcessEnv,
+): { effectiveTargetUserId: string | undefined; effectiveOptions: FinalizeOptions } {
+  const explicitTarget = String(options.targetUserId ?? "").trim();
+  const explicitRemoteTarget = String(options.remoteTargetUserId ?? "").trim();
+  const verifiedEnvTarget = String(env.FOUNDRY_VERIFIED_USER_ID ?? "").trim();
+  if (explicitTarget && explicitRemoteTarget && explicitTarget !== explicitRemoteTarget) {
+    throw new Error(
+      `Conflicting --remote-target-user-id (${explicitRemoteTarget}) and --target-user-id (${explicitTarget}) cannot authorize the same finalize scope.`,
+    );
+  }
+  const chosenExplicitTarget = explicitTarget || explicitRemoteTarget;
+  if (verifiedEnvTarget && chosenExplicitTarget && chosenExplicitTarget !== verifiedEnvTarget) {
+    throw new Error(
+      `Explicit target user (${chosenExplicitTarget}) conflicts with receipt-verified FOUNDRY_VERIFIED_USER_ID (${verifiedEnvTarget}).`,
+    );
+  }
+  const effectiveTargetUserId = chosenExplicitTarget || verifiedEnvTarget || undefined;
+  return {
+    effectiveTargetUserId,
+    effectiveOptions: effectiveTargetUserId
+      ? { ...options, targetUserId: effectiveTargetUserId }
+      : options,
+  };
 }

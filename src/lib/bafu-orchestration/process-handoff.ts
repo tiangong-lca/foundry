@@ -1,10 +1,20 @@
 import type { FoundryArtifactFact, FoundryCommandSpec } from "../foundry-command-spec.ts";
+import {
+  handoffCommitCandidates,
+  handoffCommitCandidatesForSpec,
+  handoffVerifyTargets,
+  resolveFreshHandoffReportPath,
+  snapshotHandoffReportPaths,
+} from "../finalize-owners/handoff-report-freshness.ts";
+import {
+  formatRedactedCommandDisplay,
+  redactCredentialText,
+} from "../finalize-owners/secret-redaction.ts";
 import { summarizeSameIdentityCommitFailures } from "../same-identity-commit-recovery.ts";
+import { assertQualifiedHandoffCommandSpecs } from "../finalize-owners/typed-cli-v4-stage.ts";
 import { closeoutCommand } from "./process-handoff-closeout.ts";
 
-export interface JsonRecord {
-  [key: string]: unknown;
-}
+export type JsonRecord = Record<string, unknown>;
 
 export interface ProcessHandoffCommandResult {
   status: number | null;
@@ -43,11 +53,7 @@ export interface ProcessHandoffStageProjectionInput {
 }
 
 export type ProcessHandoffAcceptedDiffResult =
-  | {
-      accepted: false;
-      reason?: string;
-      [key: string]: unknown;
-    }
+  | { accepted: false; reason?: string; [key: string]: unknown }
   | {
       accepted: true;
       verifyReportPath: string;
@@ -59,6 +65,9 @@ export interface ProcessHandoffAcceptedDiffInput {
   verifyReportPath: string;
   outDir: string;
   repoRoot: string;
+  expectedEnvironment?: string | null;
+  expectedUserId?: string | null;
+  expectedStateCode?: number | null;
 }
 
 export interface ProcessHandoffAdapter {
@@ -110,6 +119,7 @@ export interface ProcessHandoffResult extends JsonRecord {
   blockers: JsonRecord[];
   stages: JsonRecord[];
   handoffPlan: JsonRecord;
+  commit_dispatched?: boolean;
   closeoutReport?: JsonRecord | null;
   commitReportPath?: string;
   verifyReportPath?: string;
@@ -133,67 +143,13 @@ function firstExistingPath(candidates: string[], adapter: ProcessHandoffAdapter)
   );
 }
 
-function findReportFile(
-  rootDir: string | null,
-  predicate: (filePath: string) => boolean,
-  adapter: ProcessHandoffAdapter,
-): string | null {
-  return adapter.listFilesRecursively(rootDir).filter(predicate).sort()[0] ?? null;
-}
-
 export function commitReportForHandoffPlan(
   handoffPlan: JsonRecord,
   adapter: ProcessHandoffAdapter,
 ): string | null {
-  const expectedDir = adapter.resolveRepoPath(
-    jsonRecord(handoffPlan.files).expected_commit_report_dir,
-  );
-  return (
-    firstExistingPath(
-      [
-        adapter.joinPath(
-          expectedDir || "",
-          "process-save-draft",
-          "outputs",
-          "save-draft-rpc",
-          "summary.json",
-        ),
-        adapter.joinPath(
-          expectedDir || "",
-          "support-save-draft",
-          "outputs",
-          "dataset-save-draft",
-          "summary.json",
-        ),
-        adapter.joinPath(
-          expectedDir || "",
-          "contact-save-draft",
-          "outputs",
-          "dataset-save-draft",
-          "summary.json",
-        ),
-        adapter.joinPath(
-          expectedDir || "",
-          "source-save-draft",
-          "outputs",
-          "dataset-save-draft",
-          "summary.json",
-        ),
-        adapter.joinPath(
-          expectedDir || "",
-          "lifecyclemodel-save-draft",
-          "outputs",
-          "save-draft-bundle",
-          "summary.json",
-        ),
-      ],
-      adapter,
-    ) ??
-    findReportFile(
-      expectedDir,
-      (filePath) => /(?:summary|sync_report)\.json$/u.test(adapter.basename(filePath)),
-      adapter,
-    )
+  return firstExistingPath(
+    handoffCommitCandidates(handoffPlan, adapter.resolveRepoPath, adapter.joinPath),
+    adapter,
   );
 }
 
@@ -201,20 +157,8 @@ export function verifyReportForHandoffPlan(
   handoffPlan: JsonRecord,
   adapter: ProcessHandoffAdapter,
 ): string | null {
-  const expectedDir = adapter.resolveRepoPath(
-    jsonRecord(handoffPlan.files).expected_post_write_verify_dir,
-  );
-  return (
-    firstExistingPath(
-      [adapter.joinPath(expectedDir || "", "outputs", "remote-verification-report.json")],
-      adapter,
-    ) ??
-    findReportFile(
-      expectedDir,
-      (filePath) => adapter.basename(filePath) === "remote-verification-report.json",
-      adapter,
-    )
-  );
+  const { report } = handoffVerifyTargets(handoffPlan, adapter.resolveRepoPath, adapter.joinPath);
+  return report ? firstExistingPath([report], adapter) : null;
 }
 
 export function executeHandoff(
@@ -268,9 +212,45 @@ export function executeHandoff(
     return { status: "blocked", blockers, stages, handoffPlan };
   }
 
-  let commitStage: ProcessHandoffStageRunResult;
   try {
     adapter.assertCommandSpecArtifactsCurrent(commitSpec);
+    adapter.assertCommandSpecArtifactsCurrent(verifySpec);
+    assertQualifiedHandoffCommandSpecs(commitSpec, verifySpec, {
+      repoRoot: adapter.repoRoot,
+      env: adapter.environment,
+      resolveArtifactPath: adapter.resolveRepoPath,
+      handoffPlan,
+    });
+  } catch (error) {
+    blockers.push({
+      code: "commit_handoff_artifact_binding_failed",
+      message: `Handoff CommandSpec qualification failed before spawn: ${String(error instanceof Error ? error.message : error)}`,
+      handoff_plan: adapter.repoRelative(handoffPlanPath),
+    });
+    return { status: "failed", commit_dispatched: false, blockers, stages, handoffPlan };
+  }
+  const commitCandidates = handoffCommitCandidatesForSpec(
+    commitSpec,
+    adapter.resolveRepoPath,
+    adapter.joinPath,
+    { repoRoot: adapter.repoRoot, cwd: adapter.repoRoot, env: adapter.environment },
+  );
+  const verifyTargets = handoffVerifyTargets(
+    handoffPlan,
+    adapter.resolveRepoPath,
+    adapter.joinPath,
+  );
+  if (commitCandidates.length === 0 || !verifyTargets.report) {
+    blockers.push({
+      code: "commit_handoff_report_route_unresolved",
+      message: "Handoff lacks resolvable commit or post-write verify report targets before spawn.",
+      handoff_plan: adapter.repoRelative(handoffPlanPath),
+    });
+    return { status: "failed", commit_dispatched: false, blockers, stages, handoffPlan };
+  }
+  const commitPreSnap = snapshotHandoffReportPaths(commitCandidates, adapter);
+  let commitStage: ProcessHandoffStageRunResult;
+  try {
     commitStage = adapter.runCommandSpecStage({
       stage: `${label}.commit`,
       commandSpec: commitSpec,
@@ -279,17 +259,17 @@ export function executeHandoff(
     });
   } catch (error) {
     blockers.push({
-      code: "commit_handoff_artifact_binding_failed",
-      message: `Commit CommandSpec artifact binding failed before spawn: ${String(error instanceof Error ? error.message : error)}`,
+      code: "commit_handoff_dispatch_outcome_unknown",
+      message: `Commit handoff execution threw after dispatch; do not replay without independent readback: ${String(error instanceof Error ? error.message : error)}`,
       handoff_plan: adapter.repoRelative(handoffPlanPath),
     });
-    return { status: "failed", blockers, stages, handoffPlan };
+    return { status: "failed", commit_dispatched: true, blockers, stages, handoffPlan };
   }
-  const commitReportPath = commitReportForHandoffPlan(handoffPlan, adapter);
+  const commitReportPath = resolveFreshHandoffReportPath(commitCandidates, commitPreSnap, adapter);
   stages.push(
     adapter.projectCommandStage({
       stage: `${label}.commit`,
-      command: commitSpec.display,
+      command: formatRedactedCommandDisplay(commitSpec.executable, commitSpec.argv),
       result: commitStage.result,
       stdoutLog: commitStage.stdoutLog,
       stderrLog: commitStage.stderrLog,
@@ -344,8 +324,15 @@ export function executeHandoff(
   for (let attempt = 1; attempt <= maxVerifyAttempts; attempt += 1) {
     const verifyStageName =
       attempt === 1 ? `${label}.post_write_verify` : `${label}.post_write_verify.retry_${attempt}`;
+    const verifyPreSnap = snapshotHandoffReportPaths(verifyTargets.watch, adapter);
     let verifyStage: ProcessHandoffStageRunResult;
     try {
+      assertQualifiedHandoffCommandSpecs(commitSpec, verifySpec, {
+        repoRoot: adapter.repoRoot,
+        env: adapter.environment,
+        resolveArtifactPath: adapter.resolveRepoPath,
+        handoffPlan,
+      });
       verifyStage = adapter.runCommandSpecStage({
         stage: verifyStageName,
         commandSpec: verifySpec,
@@ -360,12 +347,19 @@ export function executeHandoff(
       });
       return { status: "failed", blockers, stages, handoffPlan };
     }
-    verifyReportPath = verifyReportForHandoffPlan(handoffPlan, adapter);
+    verifyReportPath = verifyTargets.report
+      ? resolveFreshHandoffReportPath(
+          [verifyTargets.report],
+          verifyPreSnap,
+          adapter,
+          () => verifyTargets.checks,
+        )
+      : null;
     verifyExitCode = verifyStage.result.status ?? 1;
     verifyAttempts = attempt;
     const stageReport = adapter.projectCommandStage({
       stage: verifyStageName,
-      command: verifySpec.display,
+      command: formatRedactedCommandDisplay(verifySpec.executable, verifySpec.argv),
       result: verifyStage.result,
       stdoutLog: verifyStage.stdoutLog,
       stderrLog: verifyStage.stderrLog,
@@ -378,12 +372,25 @@ export function executeHandoff(
     if (
       verifyStage.result.status !== 0 &&
       verifyReportPath &&
+      !recoveryStage &&
       adapter.traceHashNormalizationAllowed(handoffPlan)
     ) {
+      const ref = adapter.textValue(handoffPlan.verified_project_ref);
+      const rawState = handoffPlan.expected_state_code ?? handoffPlan.state_code;
+      const parsedState =
+        typeof rawState === "number"
+          ? rawState
+          : typeof rawState === "string" && /^\d+$/u.test(rawState.trim())
+            ? Number(rawState.trim())
+            : Number.NaN;
       const acceptedVerify = adapter.acceptTraceHashOnlyRemoteVerificationMismatch({
         verifyReportPath,
         outDir,
         repoRoot: adapter.repoRoot,
+        expectedEnvironment: ref ? `https://${ref}.supabase.co` : null,
+        expectedUserId:
+          adapter.textValue(handoffPlan.verified_user_id ?? handoffPlan.target_user_id) || null,
+        expectedStateCode: Number.isInteger(parsedState) ? parsedState : null,
       });
       if (acceptedVerify.accepted) {
         verifyReportPath = acceptedVerify.verifyReportPath;
@@ -417,10 +424,6 @@ export function executeHandoff(
     });
     return { status: "failed", blockers, stages, handoffPlan };
   }
-  if (recoveryStage) {
-    recoveryStage.status = "confirmed_by_exact_readback";
-    recoveryStage.post_write_verify_report = adapter.repoRelative(verifyReportPath);
-  }
 
   const closeoutDir = adapter.joinPath(outDir, "closeout");
   const closeoutArgv = closeoutCommand(
@@ -445,7 +448,7 @@ export function executeHandoff(
   stages.push(
     adapter.projectCommandStage({
       stage: `${label}.closeout`,
-      command: adapter.commandString(closeoutArgv),
+      command: redactCredentialText(adapter.commandString(closeoutArgv)),
       result: closeoutStage.result,
       stdoutLog: closeoutStage.stdoutLog,
       stderrLog: closeoutStage.stderrLog,
@@ -464,6 +467,10 @@ export function executeHandoff(
       closeout_blockers: closeoutReport?.blockers ?? [],
     });
     return { status: "failed", blockers, stages, handoffPlan, closeoutReport };
+  }
+  if (recoveryStage) {
+    recoveryStage.status = "confirmed_by_exact_readback";
+    recoveryStage.post_write_verify_report = adapter.repoRelative(verifyReportPath);
   }
   return {
     status: "completed",

@@ -48,10 +48,12 @@ function canonicalJsonValue(value: unknown): unknown {
   );
 }
 
+export function canonicalJsonString(value: unknown): string {
+  return JSON.stringify(canonicalJsonValue(value));
+}
+
 export function canonicalPayloadSha256(value: unknown): string {
-  return createHash("sha256")
-    .update(JSON.stringify(canonicalJsonValue(value)))
-    .digest("hex");
+  return createHash("sha256").update(canonicalJsonString(value)).digest("hex");
 }
 
 function stringArray(value: unknown): string[] | null {
@@ -236,4 +238,105 @@ export function validateUniqueRootReadbacks(input: {
 
   return { blockers, uniqueReadbackCount };
 }
+
 import { createHash } from "node:crypto";
+import {
+  dataSetInformation,
+  datasetRoot,
+  detectDatasetType,
+  unwrapDatasetPayload,
+} from "./import-curation/internal/dataset-payload.ts";
+
+const OUTER_WRAPPER_ID_KEYS = [
+  "id",
+  "dataset_id",
+  "flow_id",
+  "process_id",
+  "contact_id",
+  "source_id",
+  "unitgroup_id",
+  "flowproperty_id",
+  "lifecyclemodel_id",
+] as const;
+const OUTER_WRAPPER_VERSION_KEYS = ["version", "dataset_version"] as const;
+
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function trimText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+const TYPE_WRAPPER_KEYS = [
+  "process",
+  "flow",
+  "contact",
+  "source",
+  "lifecyclemodel",
+  "unitgroup",
+  "flowproperty",
+] as const;
+
+export function unwrapStrictDatasetRow(
+  rawRow: unknown,
+  datasetType: string,
+):
+  | { ok: true; payload: Record<string, unknown>; id: string | null; version: string | null }
+  | { ok: false; reason: string } {
+  let unwrapped = unwrapDatasetPayload(rawRow, datasetType);
+  if (
+    (!datasetType || datasetType === "support" || datasetType === "auto") &&
+    isPlainObj(unwrapped) &&
+    !detectDatasetType(unwrapped) &&
+    isPlainObj(rawRow)
+  ) {
+    const matchedWrappers = TYPE_WRAPPER_KEYS.filter(
+      (k) => isPlainObj(rawRow[k]) && detectDatasetType(rawRow[k]) === k,
+    );
+    if (matchedWrappers.length === 1) {
+      unwrapped = rawRow[matchedWrappers[0]];
+    }
+  }
+  if (!isPlainObj(unwrapped)) return { ok: false, reason: "row_payload_not_object" };
+  const payload = unwrapped;
+  const detected = detectDatasetType(payload);
+  const effectiveType =
+    datasetType && datasetType !== "support" && datasetType !== "auto"
+      ? datasetType
+      : (detected ?? "");
+  if (!effectiveType) return { ok: false, reason: "row_dataset_type_unknown" };
+  if (detected && effectiveType !== detected) {
+    return { ok: false, reason: "row_dataset_type_mismatch" };
+  }
+  const root = datasetRoot(payload, effectiveType);
+  if (Object.keys(root).length === 0) return { ok: false, reason: "row_dataset_root_missing" };
+  const info = dataSetInformation(root, effectiveType);
+  const admin = isPlainObj(root.administrativeInformation) ? root.administrativeInformation : null;
+  const pub =
+    (admin && isPlainObj(admin.publicationAndOwnership) ? admin.publicationAndOwnership : null) ??
+    (admin && isPlainObj(admin["common:publicationAndOwnership"])
+      ? admin["common:publicationAndOwnership"]
+      : null) ??
+    {};
+  const embeddedId = trimText(info["common:UUID"] ?? info.UUID) || null;
+  const embeddedVersion = trimText(pub["common:dataSetVersion"] ?? pub.dataSetVersion) || null;
+  const containers = rawRow !== payload && isPlainObj(rawRow) ? [rawRow, payload] : [payload];
+  for (const container of containers) {
+    for (const key of OUTER_WRAPPER_ID_KEYS) {
+      if (container[key] === undefined) continue;
+      const val = trimText(container[key]);
+      if (!val || !embeddedId || val !== embeddedId) {
+        return { ok: false, reason: "wrapper_identity_mismatch" };
+      }
+    }
+    for (const key of OUTER_WRAPPER_VERSION_KEYS) {
+      if (container[key] === undefined) continue;
+      const val = trimText(container[key]);
+      if (!val || !embeddedVersion || val !== embeddedVersion) {
+        return { ok: false, reason: "wrapper_identity_mismatch" };
+      }
+    }
+  }
+  return { ok: true, payload, id: embeddedId, version: embeddedVersion };
+}

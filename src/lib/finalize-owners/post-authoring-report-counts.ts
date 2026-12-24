@@ -323,11 +323,14 @@ export function buildRemoteVerifyCliArgs({
   if (deps.booleanOption(options.compareRootPayload || options.remoteCompareRootPayload)) {
     remoteArgs.push("--compare-root-payload");
   }
-  deps.appendOption(
-    remoteArgs,
-    "--target-user-id",
-    options.remoteTargetUserId || options.targetUserId,
-  );
+  const remoteTargetUserId = String(options.remoteTargetUserId ?? "").trim();
+  const targetUserId = String(options.targetUserId ?? "").trim();
+  if (remoteTargetUserId && targetUserId && remoteTargetUserId !== targetUserId) {
+    throw new Error(
+      `Conflicting --remote-target-user-id (${remoteTargetUserId}) and --target-user-id (${targetUserId}) cannot authorize the same finalize scope.`,
+    );
+  }
+  deps.appendOption(remoteArgs, "--target-user-id", targetUserId || remoteTargetUserId);
   deps.appendOption(
     remoteArgs,
     "--state-code",
@@ -740,4 +743,45 @@ export function buildImportLedgerReportInput(
       commit_handoff_plan: commitHandoffPlan.files?.report ?? null,
     },
   };
+}
+
+/** Resolves dry-run output directory, stage name, and expected report path. */
+export function resolveDryRunStageTarget(
+  datasetType: string,
+  outDir: string,
+  supportTypes: string[],
+) {
+  const isSupport = datasetType === "support" || supportTypes.includes(datasetType);
+  const subdir = isSupport
+    ? `${datasetType}-save-draft`
+    : datasetType === "flow"
+      ? "flow-publish-version"
+      : datasetType === "lifecyclemodel"
+        ? "lifecyclemodel-save-draft"
+        : "process-save-draft";
+  const stageName = isSupport
+    ? `${datasetType}_save_draft_dry_run`
+    : datasetType === "flow"
+      ? "flow_publish_version_dry_run"
+      : datasetType === "lifecyclemodel"
+        ? "lifecyclemodel_save_draft_dry_run"
+        : "process_save_draft_dry_run";
+  return { dryRunOutDir: path.join(outDir, "dry-run", subdir), dryRunStageName: stageName };
+}
+
+/** Expected dry-run report path inside the stage output directory. */
+export function expectedDryRunReportPath(
+  datasetType: string,
+  supportTypes: string[],
+  dryRunOutDir: string,
+): string {
+  const isSupport = datasetType === "support" || supportTypes.includes(datasetType);
+  if (isSupport) return path.join(dryRunOutDir, "outputs", "dataset-save-draft", "summary.json");
+  if (datasetType === "flow") {
+    return path.join(dryRunOutDir, "flows_tidas_sdk_plus_classification_mcp_sync_report.json");
+  }
+  if (datasetType === "lifecyclemodel") {
+    return path.join(dryRunOutDir, "outputs", "save-draft-bundle", "summary.json");
+  }
+  return path.join(dryRunOutDir, "outputs", "save-draft-rpc", "summary.json");
 }

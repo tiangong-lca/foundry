@@ -31,3 +31,7 @@ export function isRetainedIdentityPreflightCliPackageSpec(spec: unknown): boolea
 export function isTypedV4CliRuntime(version: unknown): boolean {
   return version === TYPED_V4_CLI_PACKAGE_VERSION;
 }
+
+export function isRetainedLegacyCliRuntime(version: unknown): boolean {
+  return isRetainedIdentityPreflightCliVersion(version);
+}

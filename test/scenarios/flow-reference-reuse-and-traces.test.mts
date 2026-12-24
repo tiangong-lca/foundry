@@ -18,6 +18,7 @@ import {
 } from "../fixtures/foundry-core.ts";
 import { writeContextPackFiles } from "../fixtures/full-context-fixtures.ts";
 import { writeCompletedIdentityPreflightIndex } from "../fixtures/identity-fixtures.ts";
+import { writeTypedV4DryRunFixture } from "../fixtures/typed-v4-evidence.ts";
 import { flowRowWithClassification, processRowWithFlowRef } from "../fixtures/row-builders.ts";
 
 test("unresolved elementary flow identity decisions defer references as Foundry traces", () => {
@@ -475,20 +476,10 @@ test("identity decision apply closes flow identity curation and counts as full-c
     assert.equal(secondGate.json.counts.identity_action_items, 0);
     assert.equal(secondGate.json.counts.identity_decisions, 1);
 
-    const successList = path.join(root, "dry-run", "success-list.jsonl");
-    const remoteFailed = path.join(root, "dry-run", "remote-failed.jsonl");
-    writeJsonLines(successList, [{ id: flowId, version: "00.00.001", operation: "would_insert" }]);
-    writeJsonLines(remoteFailed, []);
-    const dryRunReport = path.join(root, "dry-run", "summary.json");
-    writeJson(dryRunReport, {
-      status: "completed",
-      mode: "dry-run",
-      commit: false,
-      input_path: identityApply.json.files.output_rows,
-      files: {
-        success_list: rel(successList),
-        remote_failed: rel(remoteFailed),
-      },
+    const { dryRunReport } = writeTypedV4DryRunFixture({
+      outDir: path.join(root, "dry-run"),
+      rowsFile: path.join(repoRoot, identityApply.json.files.output_rows),
+      datasetType: "flow",
     });
     const cleanupReport = path.join(root, "cleanup", "dataset-curation-cleanup-report.json");
     writeJson(cleanupReport, {

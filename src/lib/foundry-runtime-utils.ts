@@ -5,6 +5,19 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
 import {
+  containsSecretMaterial,
+  formatRedactedCliError,
+  redactArgv,
+  redactCredentialText,
+  redactDiagnosticValue,
+} from "./finalize-owners/secret-redaction.ts";
+import {
+  buildRemovedV4RuntimeStage,
+  locateCustomRetainedCliPackage,
+  locateInstalledTiangongLcaCliBinary,
+  matchesInstalledTiangongCliBin,
+} from "./finalize-owners/typed-cli-v4-guard.ts";
+import {
   runtimeEnvFilePolicyDisabled,
   runtimeEnvFilePolicyKey,
 } from "./foundry-runtime-environment.ts";
@@ -57,6 +70,7 @@ interface RuntimeStage extends JsonRecord {
   stage?: string;
   status?: string | null;
   exit_code?: number;
+  spawned?: boolean;
   command?: string;
   args?: string[];
   stderr?: string;
@@ -64,18 +78,9 @@ interface RuntimeStage extends JsonRecord {
   report_file?: string | null;
 }
 
-interface LoadEnvOptions {
-  override?: boolean;
-}
-
-interface LoadRuntimeEnvOptions {
-  allowFilesystemEnv?: boolean;
-}
-
-interface GateBlockerOptions {
-  code: string;
-  message: string;
-}
+type LoadEnvOptions = { override?: boolean };
+type LoadRuntimeEnvOptions = { allowFilesystemEnv?: boolean };
+type GateBlockerOptions = { code: string; message: string };
 
 interface PostAuthoringGateOptions {
   schemaStage: RuntimeStage;
@@ -170,34 +175,60 @@ function shellQuoteCommandToken(value: unknown): string {
 
 export function resolveTiangongLcaCliRuntimeCommand(
   env: NodeJS.ProcessEnv = process.env,
+  executionCwd = foundryRepoRoot,
 ): TiangongLcaCliRuntimeCommand {
+  const installedResult = (
+    source: TiangongLcaCliRuntimeCommand["source"],
+  ): TiangongLcaCliRuntimeCommand => {
+    const installed = resolveInstalledTiangongLcaCliPackage();
+    return {
+      command: process.execPath,
+      args: [installed.binPath],
+      display: [process.execPath, installed.binPath].map(shellQuoteCommandToken).join(" "),
+      source,
+      package: installed.packageSpec,
+      package_version: installed.packageVersion,
+      package_root: installed.packageRoot,
+      bin_path: installed.binPath,
+    };
+  };
   if (env.TIANGONG_LCA_CLI_BIN) {
     const binPath = env.TIANGONG_LCA_CLI_BIN;
-    const isNodeScript = process.platform === "win32" && /\.(?:cjs|mjs|js)$/iu.test(binPath);
-    const command = isNodeScript ? process.execPath : binPath;
-    const args = isNodeScript ? [binPath] : [];
+    const located = locateInstalledTiangongLcaCliBinary(foundryRepoRoot);
+    const pointsToInstalled = Boolean(
+      located &&
+      matchesInstalledTiangongCliBin(binPath, {
+        binPath: located.binPath,
+        packageRoot: located.packageRoot,
+        repoRoot: foundryRepoRoot,
+        cwd: executionCwd,
+        env,
+      }),
+    );
+    // Fail closed if the installed package fails qualification rather than downgrading.
+    if (pointsToInstalled) return installedResult("TIANGONG_LCA_CLI_BIN");
+    const retained = locateCustomRetainedCliPackage(binPath, {
+      cwd: executionCwd,
+      env,
+      installedCli: located,
+      requireAuthorizedBinding: true,
+    });
+    const dispatchBin = retained?.binPath ?? binPath;
+    const isNodeScript = process.platform === "win32" && /\.(?:cjs|mjs|js)$/iu.test(dispatchBin);
+    const command = isNodeScript ? process.execPath : dispatchBin;
+    const args = isNodeScript ? [dispatchBin] : [];
     return {
       command,
       args,
       display: [command, ...args].map(shellQuoteCommandToken).join(" "),
       source: "TIANGONG_LCA_CLI_BIN",
-      package: null,
-      package_version: null,
-      bin_path: binPath,
+      package: retained?.packageSpec ?? null,
+      package_version: retained?.packageVersion ?? null,
+      ...(retained ? { package_root: retained.packageRoot } : {}),
+      bin_path: dispatchBin,
     };
   }
-
-  const installed = resolveInstalledTiangongLcaCliPackage();
-  return {
-    command: process.execPath,
-    args: [installed.binPath],
-    display: [process.execPath, installed.binPath].map(shellQuoteCommandToken).join(" "),
-    source: "installed_package",
-    package: installed.packageSpec,
-    package_version: installed.packageVersion,
-    package_root: installed.packageRoot,
-    bin_path: installed.binPath,
-  };
+  return installedResult("installed_package");
 }
 
 export function createFoundryRuntimeUtils({ parseScalar, repoRoot }: FoundryRuntimeDependencies) {
@@ -215,7 +246,7 @@ export function createFoundryRuntimeUtils({ parseScalar, repoRoot }: FoundryRunt
   }
 
   function resolveTiangongLcaCliCommand(): TiangongLcaCliRuntimeCommand {
-    return resolveTiangongLcaCliRuntimeCommand(process.env);
+    return resolveTiangongLcaCliRuntimeCommand(process.env, repoRoot);
   }
 
   function resolveTiangongLcaCliBin(): string {
@@ -494,9 +525,10 @@ export function createFoundryRuntimeUtils({ parseScalar, repoRoot }: FoundryRunt
       stage: stage.stage,
       status,
       exit_code: stage.exit_code,
-      command: stage.command,
-      args: stage.args,
-      stderr: stage.stderr,
+      command:
+        typeof stage.command === "string" ? redactCredentialText(stage.command) : stage.command,
+      args: Array.isArray(stage.args) ? redactArgv(stage.args) : stage.args,
+      stderr: typeof stage.stderr === "string" ? redactCredentialText(stage.stderr) : stage.stderr,
       report_file: stage.report_file ? repoRelativePath(stage.report_file) : null,
     };
   }
@@ -506,6 +538,7 @@ export function createFoundryRuntimeUtils({ parseScalar, repoRoot }: FoundryRunt
     selectors: string[],
     fallbackPath: unknown,
   ): string | null {
+    if (stage.spawned === false) return null;
     for (const selector of selectors) {
       const parts = selector.split(".");
       let value: unknown = stage.report;
@@ -622,6 +655,15 @@ export function createFoundryRuntimeUtils({ parseScalar, repoRoot }: FoundryRunt
 
   function runTiangongJsonStage(stage: string, args: string[]) {
     const cli = tiangongLcaCliInvocation(args);
+    const blocked = buildRemovedV4RuntimeStage({
+      stage,
+      cli,
+      cliArgs: args,
+      repoRoot,
+      env: process.env,
+      resolveInstalled: resolveInstalledTiangongLcaCliPackage,
+    });
+    if (blocked) return blocked;
     const result = spawnSync(cli.command, cli.spawn_args, {
       cwd: repoRoot,
       env: process.env,
@@ -634,18 +676,20 @@ export function createFoundryRuntimeUtils({ parseScalar, repoRoot }: FoundryRunt
     if (result.error) {
       throw result.error;
     }
+    const rawStdout = result.stdout || "";
     let report: JsonRecord = {};
     try {
-      report = JSON.parse(result.stdout || "{}") as JsonRecord;
+      const parsed = JSON.parse(rawStdout || "{}") as JsonRecord;
+      report = containsSecretMaterial(rawStdout)
+        ? (redactDiagnosticValue(parsed) as JsonRecord)
+        : parsed;
     } catch {
       throw new Error(
-        [
+        formatRedactedCliError(
           `tiangong-lca stage ${stage} did not emit JSON.`,
-          result.stdout ? `stdout:\n${result.stdout}` : "",
-          result.stderr ? `stderr:\n${result.stderr}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
+          rawStdout,
+          result.stderr || "",
+        ),
       );
     }
     return {
@@ -656,7 +700,8 @@ export function createFoundryRuntimeUtils({ parseScalar, repoRoot }: FoundryRunt
       cli_args: args,
       cli_package: cli.package,
       exit_code: exitCode,
-      stderr: result.stderr || "",
+      spawned: true,
+      stderr: redactCredentialText(result.stderr || ""),
       report,
       report_file: null,
     };
@@ -692,14 +737,8 @@ export function createFoundryRuntimeUtils({ parseScalar, repoRoot }: FoundryRunt
     );
     bytes[6] = (bytes[6] & 0x0f) | 0x50;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    const hex = bytes.toString("hex");
-    return [
-      hex.slice(0, 8),
-      hex.slice(8, 12),
-      hex.slice(12, 16),
-      hex.slice(16, 20),
-      hex.slice(20),
-    ].join("-");
+    const h = bytes.toString("hex");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
   }
 
   return {

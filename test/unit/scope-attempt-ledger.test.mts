@@ -508,6 +508,7 @@ test("durable attempt ledger disk adapter rejects truncation, newline-only state
     const syncFailFile = path.join(dir, "sync-fail.jsonl");
     fs.writeFileSync(syncFailFile, '{"existing":true}\n');
     const origFsync = fs.fsyncSync;
+    const origFtruncate = fs.ftruncateSync;
     try {
       (fs as { fsyncSync: typeof fs.fsyncSync }).fsyncSync = () => {
         throw Object.assign(new Error("simulated EIO"), { code: "EIO" });
@@ -516,8 +517,26 @@ test("durable attempt ledger disk adapter rejects truncation, newline-only state
         () => appendDurableJsonLine(syncFailFile, { unsynced: true }, { rootDir: dir }),
         ScopeLedgerPersistenceError,
       );
+      // Also simulate Windows O_APPEND ftruncate EINVAL so rollback uses the verified O_WRONLY fallback handle.
+      let truncateCalls = 0;
+      (fs as { ftruncateSync: typeof fs.ftruncateSync }).ftruncateSync = (
+        fd: number,
+        len?: number,
+      ) => {
+        truncateCalls += 1;
+        if (truncateCalls === 1) {
+          throw Object.assign(new Error("simulated O_APPEND EINVAL"), { code: "EINVAL" });
+        }
+        return origFtruncate(fd, len);
+      };
+      assert.throws(
+        () => appendDurableJsonLine(syncFailFile, { unsyncedFallback: true }, { rootDir: dir }),
+        ScopeLedgerPersistenceError,
+      );
+      assert.equal(truncateCalls, 2);
     } finally {
       (fs as { fsyncSync: typeof fs.fsyncSync }).fsyncSync = origFsync;
+      (fs as { ftruncateSync: typeof fs.ftruncateSync }).ftruncateSync = origFtruncate;
     }
     assert.equal(fs.readFileSync(syncFailFile, "utf8"), '{"existing":true}\n');
 

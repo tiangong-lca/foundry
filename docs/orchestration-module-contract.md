@@ -45,8 +45,8 @@ checkPaths:
   - package.json
   - pnpm-lock.yaml
 lastReviewedAt: 2026-12-24
-lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
-lastReviewedNote: "Foundry #408. The Process trace owns the observation while sampling owns target eligibility. Existing command, output and task boundaries are unchanged."
+lastReviewedCommit: 262716a2371f0b83186f2dc4c3412f29f1be6f74
+lastReviewedNote: "Foundry #419 migrated production-contact-draft and Dev-CLI dry-run/remote-verify/accepted-diff adapters to installed @tiangong-lca/cli@0.4.6 with fail-closed pre-spawn legacy batch guards and aligned README/AGENTS commands. Public runtime, authorization, and no-replay contracts are unchanged."
 related:
   - https://github.com/tiangong-lca/data-foundry/issues/70
   - https://github.com/tiangong-lca/tiangong-cli/issues/232
@@ -113,7 +113,7 @@ Navigate directly to the narrowest owner:
 | Representative row sampling evidence, ledger, and runner (R2.2) | `src/lib/bundle-sample-rows/{types,flow-location-evidence,process-scope-ledger,commands-and-report,runner}.ts` | `src/commands/bundle-sample-rows.ts` thin command wrapper |
 | Incremental three-way merge, schema/closure, and runner (R2.2) | `src/lib/incremental-change-set/{types-and-primitives,three-way-merge,artifacts-and-schemas,dependencies-and-closure,validation-and-algebra,materialize-and-runner}.ts` | `src/commands/incremental-change-set.ts` pure re-export facade |
 | Topology occurrence convergence, overlay, audit, and compose (R2.2) | `src/lib/topology-convergence/{types-and-io,exchange-and-overlay,admission-and-audit,stage-compose,runner}.ts` | `src/commands/topology-convergence.ts` pure re-export facade |
-| Post-authoring finalize stage helpers, reports, and support rewrites (R2.2) | `src/lib/finalize-owners/post-authoring-{types,support-rewrites,reports,report-counts}.ts` | `src/lib/finalize-owners/post-authoring.ts` ordered prewrite orchestrator |
+| Post-authoring finalize stage helpers, reports, and support rewrites (R2.2) | `src/lib/finalize-owners/post-authoring-{types,support-rewrites,reports,report-counts}.ts`, `src/lib/finalize-owners/typed-cli-v4-{envelope,stage,remote-verify}.ts` | `src/lib/finalize-owners/post-authoring.ts` ordered prewrite orchestrator, CLI `0.4.6` dry-run/remote-verify adapters, and pre-spawn legacy-verb guard |
 | Shared import-curation context types, full-context blockers, and curation/manifest report writers (R3.2) | `src/lib/import-curation/internal/{workflow-context-types,workflow-full-context-blockers,curation-gate-report,mutation-manifest-report}.ts` | `curation-gate.ts`, `mutation-manifest.ts`, and `workflow-reference-closure.ts` within the default 800-line budget with zero `as unknown as` casts |
 | Repair selection, scope resolution, and preparation-report verification (R3.2) | `src/lib/foundry-workflow-repair-preparation-read.ts` | `src/lib/foundry-workflow-repair.ts` CLI/Edge/scientific repair preparation and re-exports within the default 800-line budget |
 | Generic library batch profile strategy, runtime helpers, paths/resume, stage wiring, reporting, and public facade (R4.1) | `src/lib/batch-orchestration/library-batch-{profile-strategy,runtime-helpers,paths-and-resume,stage-wiring,reporting,command-runtime}.ts` | `src/lib/batch-orchestration/bafu-batch-command-runtime.ts` (`<= 650` lines) plus zero-cast typed USLCI/Worldsteel profile factories |

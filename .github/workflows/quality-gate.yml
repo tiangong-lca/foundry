@@ -44,6 +44,8 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
       test_matrix: ${{ steps.plan.outputs.test_matrix }}
       darwin_test_matrix: ${{ steps.plan.outputs.darwin_test_matrix }}
+      linux_runner: ${{ steps.plan.outputs.linux_runner }}
+      platform_runners: ${{ steps.plan.outputs.platform_runners }}
       capsule_name: ${{ steps.plan.outputs.capsule_name }}
       run_id: ${{ steps.plan.outputs.run_id }}
       reuse_verified: ${{ steps.plan.outputs.reuse_verified }}
@@ -71,6 +73,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FOUNDRY_RESUME_RUN: ${{ inputs.resume_run_id || '' }}
           FOUNDRY_CI_CAN_SEAL: ${{ github.repository == 'tiangong-lca/foundry' && github.repository_id == '1260957221' && github.repository_owner_id == '327771381' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
+          FOUNDRY_CI_LOCAL_PLATFORMS: ${{ vars.CI_LOCAL_PLATFORMS }}
+          FOUNDRY_CI_ALLOW_LOCAL: ${{ github.repository == 'tiangong-lca/foundry' && github.repository_id == '1260957221' && github.repository_owner_id == '327771381' && github.actor != 'dependabot[bot]' && (github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) }}
+          FOUNDRY_CI_RUN_LABEL: tg-run-${{ github.run_id }}-${{ github.run_attempt }}
         run: node devops/ci/ci-plan.ts --github-output
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -83,7 +88,7 @@ jobs:
   build-package:
     name: Build the source-bound package once
     needs: plan
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.plan.outputs.linux_runner) }}
     outputs:
       package_sha256: ${{ steps.build.outputs.package_sha256 }}
       package_manifest_sha256: ${{ steps.build.outputs.package_manifest_sha256 }}
@@ -242,7 +247,7 @@ jobs:
       - plan
       - build-package
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.result == 'success' && needs.plan.outputs.mode == 'pr-fast' && needs.build-package.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.plan.outputs.linux_runner) }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -262,7 +267,7 @@ jobs:
     name: Verify the bounded docs-only PR
     needs: plan
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.result == 'success' && needs.plan.outputs.mode == 'docs-only' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.plan.outputs.linux_runner) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -287,7 +292,7 @@ jobs:
       - plan
       - build-package
     if: needs.plan.outputs.mode == 'version-only'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.plan.outputs.linux_runner) }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -312,7 +317,7 @@ jobs:
       - build-package
       - verify-tests
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode == 'full' && needs.build-package.result == 'success' && needs.verify-tests.result == 'success' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.platform_runners)[matrix.platform] }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -426,7 +431,7 @@ jobs:
       - plan
       - aggregate-runtime
     if: ${{ !cancelled() && needs.plan.outputs.mode == 'full' && needs.aggregate-runtime.result == 'success' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.platform_runners)[matrix.platform] }}
     strategy:
       fail-fast: false
       matrix:

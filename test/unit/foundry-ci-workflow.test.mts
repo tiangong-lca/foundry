@@ -10,6 +10,7 @@ import {
   loadFoundryTestPlan,
   foundryCiTestMatrix,
   planFoundryTestShards,
+  resolveFoundryCiPlatformHosts,
 } from "../../devops/ci/foundry-ci-plan.ts";
 import { foundryCiPlatforms, verifyFoundryTestShards } from "../../devops/ci/foundry-ci-results.ts";
 import {
@@ -781,4 +782,127 @@ test("a new source, plan, partition or run remains a different observation", () 
   assert.notEqual(next.run_id, original.run_id);
   assert.notEqual(next.attempt, original.attempt);
   assert.deepEqual(next.host, original.host);
+});
+
+test("isolated local runner routing stays fail-closed for forks, bots, and invalid platforms", () => {
+  const jobs = object(workflow("quality-gate.yml").jobs);
+  const planner = steps(object(jobs.plan)).find((step) => step.id === "plan");
+  assert.ok(planner);
+  const allowExpr = String(object(planner.env).FOUNDRY_CI_ALLOW_LOCAL);
+  const allowLocal = (context: Record<string, unknown>): unknown =>
+    runInNewContext(allowExpr.slice(3, -2), { github: context }, { timeout: 100 });
+
+  const base = {
+    repository: "tiangong-lca/foundry",
+    repository_id: "1260957221",
+    repository_owner_id: "327771381",
+    event_name: "pull_request",
+    ref: "refs/pull/421/merge",
+    actor: "linancn",
+    event: {
+      pull_request: {
+        user: { login: "linancn" },
+        head: { repo: { full_name: "tiangong-lca/foundry" } },
+      },
+    },
+  };
+  assert.equal(allowLocal(base), true);
+  assert.equal(
+    allowLocal({ ...base, event_name: "push", ref: "refs/heads/main", event: {} }),
+    true,
+  );
+  assert.equal(
+    allowLocal({ ...base, event_name: "push", ref: "refs/heads/other", event: {} }),
+    false,
+  );
+  assert.equal(allowLocal({ ...base, event_name: "workflow_call", event: {} }), true);
+  assert.equal(allowLocal({ ...base, actor: "dependabot[bot]" }), false);
+  assert.equal(
+    allowLocal({
+      ...base,
+      event: {
+        pull_request: {
+          user: { login: "dependabot[bot]" },
+          head: { repo: { full_name: "tiangong-lca/foundry" } },
+        },
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    allowLocal({
+      ...base,
+      event: {
+        pull_request: {
+          user: { login: "linancn" },
+          head: { repo: { full_name: "contributor/foundry" } },
+        },
+      },
+    }),
+    false,
+  );
+  assert.equal(allowLocal({ ...base, repository_id: "999" }), false);
+
+  // Disabled or disallowed routing always returns exact GitHub-hosted defaults.
+  assert.deepEqual(resolveFoundryCiPlatformHosts(), {
+    "linux-x64": "ubuntu-latest",
+    "linux-arm64": "ubuntu-24.04-arm",
+    "darwin-arm64": "macos-latest",
+    "win32-x64": "windows-latest",
+  });
+  assert.deepEqual(
+    resolveFoundryCiPlatformHosts({
+      allowLocal: false,
+      localPlatforms: "linux-x64,win32-x64",
+      runLabel: "tg-run-520001001-1",
+    }),
+    {
+      "linux-x64": "ubuntu-latest",
+      "linux-arm64": "ubuntu-24.04-arm",
+      "darwin-arm64": "macos-latest",
+      "win32-x64": "windows-latest",
+    },
+  );
+  assert.deepEqual(
+    resolveFoundryCiPlatformHosts({
+      allowLocal: true,
+      localPlatforms: "linux-x64,win32-x64",
+      runLabel: "tg-run-520001001-1",
+    }),
+    {
+      "linux-x64": ["self-hosted", "tg-foundry-linux-x64", "tg-run-520001001-1"],
+      "linux-arm64": "ubuntu-24.04-arm",
+      "darwin-arm64": "macos-latest",
+      "win32-x64": ["self-hosted", "tg-foundry-win32-x64", "tg-run-520001001-1"],
+    },
+  );
+  assert.throws(
+    () =>
+      resolveFoundryCiPlatformHosts({
+        allowLocal: true,
+        localPlatforms: "linux-x64",
+        runLabel: "bad-label",
+      }),
+    /per-run runner label/u,
+  );
+  assert.throws(
+    () =>
+      resolveFoundryCiPlatformHosts({
+        allowLocal: true,
+        localPlatforms: "freebsd-x64",
+        runLabel: "tg-run-123-1",
+      }),
+    /Unsupported local CI platform/u,
+  );
+  // Attestation & verification jobs must stay GitHub-hosted.
+  for (const hostedJob of [
+    "plan",
+    "verify-tests",
+    "aggregate-runtime",
+    "qualification-gate",
+    "seal-qualification",
+    "complete-qualification",
+  ]) {
+    assert.equal(object(jobs[hostedJob])["runs-on"], "ubuntu-latest");
+  }
 });

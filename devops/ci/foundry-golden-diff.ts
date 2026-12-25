@@ -242,6 +242,26 @@ function installBaselineDependencies(root: string): void {
           path.join(os.homedir(), process.platform === "win32" ? "AppData/Local" : ".cache"),
         "node/corepack",
       );
+    for (const proxyKey of [
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "no_proxy",
+      "NODE_USE_ENV_PROXY",
+      "pnpm_config_prefer_offline",
+    ]) {
+      const value = process.env[proxyKey];
+      if (value !== undefined) environment[proxyKey] = value;
+    }
+    const pnpmCache = path.join(
+      process.env.XDG_CACHE_HOME ??
+        process.env.LOCALAPPDATA ??
+        path.join(os.homedir(), process.platform === "win32" ? "AppData/Local" : ".cache"),
+      "pnpm",
+    );
+    if (existsSync(pnpmCache)) environment.pnpm_config_cache_dir = pnpmCache;
   }
   const invocation = resolvePackageManagerCommand("pnpm", args);
   run(invocation.executable, invocation.argv, { cwd: root, env: environment });

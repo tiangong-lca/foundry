@@ -353,6 +353,39 @@ export const foundryCiPlatformHosts = Object.freeze({
   "win32-x64": "windows-latest",
 });
 
+export type FoundryCiPlatformKey = keyof typeof foundryCiPlatformHosts;
+export type FoundryCiRunnerTarget = string | readonly string[];
+
+const runLabelPattern = /^tg-run-[1-9]\d{0,19}-[1-9]\d{0,4}$/u;
+
+export function resolveFoundryCiPlatformHosts(options?: {
+  readonly allowLocal?: boolean;
+  readonly localPlatforms?: string;
+  readonly runLabel?: string;
+}): Readonly<Record<FoundryCiPlatformKey, FoundryCiRunnerTarget>> {
+  const resolved: Record<FoundryCiPlatformKey, FoundryCiRunnerTarget> = {
+    ...foundryCiPlatformHosts,
+  };
+  if (options?.allowLocal !== true) return Object.freeze(resolved);
+  const raw = (options.localPlatforms ?? "").trim();
+  if (!raw) return Object.freeze(resolved);
+  const runLabel = (options.runLabel ?? "").trim();
+  if (!runLabelPattern.test(runLabel)) {
+    throw new Error("Local CI routing requires a valid per-run runner label.");
+  }
+  for (const token of raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean)) {
+    if (!Object.hasOwn(foundryCiPlatformHosts, token)) {
+      throw new Error(`Unsupported local CI platform: ${token}`);
+    }
+    const platform = token as FoundryCiPlatformKey;
+    resolved[platform] = Object.freeze(["self-hosted", `tg-foundry-${platform}`, runLabel]);
+  }
+  return Object.freeze(resolved);
+}
+
 const admissionPriority = new Map<string, number>([
   ["win32-x64", 0],
   ["darwin-arm64", 1],
@@ -371,7 +404,11 @@ export function foundryPlatformTestShards(
   return shards;
 }
 
-export function foundryCiTestMatrix(plan: FoundryTestPlan, selectedPlatforms?: readonly string[]) {
+export function foundryCiTestMatrix(
+  plan: FoundryTestPlan,
+  selectedPlatforms?: readonly string[],
+  hostOverrides?: Readonly<Record<FoundryCiPlatformKey, FoundryCiRunnerTarget>>,
+) {
   let allowed: Set<string> | null = null;
   if (selectedPlatforms !== undefined) {
     if (!selectedPlatforms.length) throw new Error("CI matrix must select at least one platform.");
@@ -382,8 +419,9 @@ export function foundryCiTestMatrix(plan: FoundryTestPlan, selectedPlatforms?: r
       allowed.add(platform);
     }
   }
+  const sourceHosts = hostOverrides ?? foundryCiPlatformHosts;
   // Admission preference prioritizes slowest/scarcest runners without altering hash inputs.
-  const hosts = Object.entries(foundryCiPlatformHosts)
+  const hosts = Object.entries(sourceHosts)
     .filter(([platform]) => allowed === null || allowed.has(platform))
     .sort(
       ([left], [right]) =>

@@ -906,3 +906,33 @@ test("isolated local runner routing stays fail-closed for forks, bots, and inval
     assert.equal(object(jobs[hostedJob])["runs-on"], "ubuntu-latest");
   }
 });
+
+test("isolatedEnvironment allows NO_PROXY host lists and rejects credentialed proxies", async () => {
+  const { isolatedEnvironment } = await import("../helpers/package-consumer-process.mts");
+  const prior = {
+    HTTP_PROXY: process.env.HTTP_PROXY,
+    HTTPS_PROXY: process.env.HTTPS_PROXY,
+    NO_PROXY: process.env.NO_PROXY,
+    no_proxy: process.env.no_proxy,
+  };
+  try {
+    process.env.HTTP_PROXY = "http://127.0.0.1:18081";
+    process.env.HTTPS_PROXY = "http://127.0.0.1:18081";
+    process.env.NO_PROXY = "127.0.0.1,localhost,::1";
+    process.env.no_proxy = "127.0.0.1,localhost,::1";
+    const env = isolatedEnvironment("/tmp/foundry-proxy-env-check");
+    assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:18081");
+    assert.equal(env.NO_PROXY, "127.0.0.1,localhost,::1");
+
+    process.env.HTTPS_PROXY = "http://user:pass@127.0.0.1:18081";
+    assert.throws(
+      () => isolatedEnvironment("/tmp/foundry-proxy-env-check"),
+      /cannot carry a username/u,
+    );
+  } finally {
+    for (const [k, v] of Object.entries(prior)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});

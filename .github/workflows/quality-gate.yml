@@ -102,7 +102,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - id: build
         run: node devops/ci/ci-build-package.ts --output "${{ runner.temp }}/foundry-ci-package" --github-output
@@ -135,7 +135,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run the complete selected test partition
         shell: bash
@@ -220,7 +220,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -304,7 +304,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Revalidate exact version projection and contracts
         env:
@@ -345,7 +345,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run remaining canonical platform checks
         run: pnpm ci:platform-checks
@@ -388,7 +388,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - name: Install frozen aggregation dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Download linux-x64 from this run attempt
@@ -456,7 +456,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - name: Install frozen qualification dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Download the complete verified contract
@@ -563,7 +563,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:

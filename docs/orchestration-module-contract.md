@@ -44,9 +44,9 @@ checkPaths:
   - test/commands/bafu-*.test.mts
   - package.json
   - pnpm-lock.yaml
-lastReviewedAt: 2026-12-24
-lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
-lastReviewedNote: "Foundry #408. The Process trace owns the observation while sampling owns target eligibility. Existing command, output and task boundaries are unchanged."
+lastReviewedAt: 2026-12-26
+lastReviewedCommit: 262716a2371f0b83186f2dc4c3412f29f1be6f74
+lastReviewedNote: "Foundry: restore Windows O_APPEND rollback in attempt-ledger-io.ts by reopening without O_APPEND and verifying file identity before ftruncateSync; existing orchestration boundaries and contracts are unchanged."
 related:
   - https://github.com/tiangong-lca/data-foundry/issues/70
   - https://github.com/tiangong-lca/tiangong-cli/issues/232

@@ -368,6 +368,7 @@ export function appendDurableJsonLine(
         NO_FOLLOW
       : fs.constants.O_WRONLY | fs.constants.O_APPEND | NO_FOLLOW;
   const fd = fs.openSync(filePath, flags, 0o600);
+  let closed = false;
   let opened: fs.BigIntStats;
   try {
     opened = fs.fstatSync(fd, { bigint: true });
@@ -385,14 +386,34 @@ export function appendDurableJsonLine(
         fs.ftruncateSync(fd, beforeSize);
         fs.fsyncSync(fd);
       } catch {
-        // Best-effort rollback of unsynced trailing bytes.
+        // On Win32, O_APPEND handles hold FILE_APPEND_DATA without FILE_WRITE_DATA so ftruncateSync
+        // fails with EACCES. Reopen without O_APPEND and verify file identity before rolling back.
+        if (process.platform === "win32") {
+          try {
+            fs.closeSync(fd);
+            closed = true;
+            const rfd = fs.openSync(filePath, fs.constants.O_WRONLY | NO_FOLLOW, 0o600);
+            try {
+              if (sameFileIdentity(fs.fstatSync(rfd, { bigint: true }), opened)) {
+                fs.ftruncateSync(rfd, beforeSize);
+                fs.fsyncSync(rfd);
+              }
+            } finally {
+              fs.closeSync(rfd);
+            }
+          } catch {
+            // Best-effort rollback of unsynced trailing bytes.
+          }
+        }
       }
       throw new ScopeLedgerPersistenceError(`Durable append failed for ${filePath}`, {
         cause: error,
       });
     }
   } finally {
-    fs.closeSync(fd);
+    if (!closed) {
+      fs.closeSync(fd);
+    }
   }
   verifyDirIdentity(dir, dirStat);
   const published = lstatRegularOrMissing(filePath);

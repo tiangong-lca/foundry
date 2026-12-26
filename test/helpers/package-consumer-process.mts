@@ -42,7 +42,7 @@ export function isolatedEnvironment(
   ]) {
     const value = process.env[key];
     if (value !== undefined && !secretKey.test(key)) {
-      if (/proxy/iu.test(key)) {
+      if (/^https?_proxy$/iu.test(key)) {
         const proxy = new URL(value);
         assert.equal(proxy.username, "", `${key} cannot carry a username`);
         assert.equal(proxy.password, "", `${key} cannot carry a password`);

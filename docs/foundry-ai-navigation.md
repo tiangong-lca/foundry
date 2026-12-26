@@ -26,9 +26,9 @@ checkPaths:
   - specs/module-budgets.json
   - specs/import-profiles.json
   - test/README.md
-lastReviewedAt: 2026-12-24
-lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
-lastReviewedNote: "Foundry #408. Located the annual recovery and source-context boundaries in bundle sampling."
+lastReviewedAt: 2026-12-26
+lastReviewedCommit: 262716a2371f0b83186f2dc4c3412f29f1be6f74
+lastReviewedNote: "Foundry: restore Windows O_APPEND rollback in attempt-ledger-io.ts by reopening without O_APPEND and verifying file identity before ftruncateSync; existing orchestration boundaries and contracts are unchanged."
 ---
 
 # Foundry AI Navigation

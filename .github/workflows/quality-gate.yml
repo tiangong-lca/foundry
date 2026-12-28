@@ -47,6 +47,7 @@ jobs:
       source_sha: ${{ steps.plan.outputs.source_sha }}
       test_plan_sha256: ${{ steps.plan.outputs.test_plan_sha256 }}
       shards: ${{ steps.plan.outputs.shards }}
+      windows_shards: ${{ steps.plan.outputs.windows_shards }}
       test_matrix: ${{ steps.plan.outputs.test_matrix }}
       darwin_test_matrix: ${{ steps.plan.outputs.darwin_test_matrix }}
       linux_runner: ${{ steps.plan.outputs.linux_runner }}
@@ -148,6 +149,7 @@ jobs:
           CI_TEST_INDEX: ${{ matrix.shard }}
           CI_TEST_PLAN: ${{ needs.plan.outputs.test_plan_sha256 }}
           CI_TEST_SOURCE: ${{ needs.plan.outputs.source_sha }}
+          FOUNDRY_CI_WINDOWS_SHARDS: ${{ needs.plan.outputs.windows_shards }}
         run: node devops/ci/ci-test-shard.ts --index "$CI_TEST_INDEX" --plan-sha256 "$CI_TEST_PLAN" --source-sha "$CI_TEST_SOURCE" --output "$RUNNER_TEMP/foundry-ci-tests"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
@@ -165,7 +167,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix: ${{ fromJSON(needs.plan.outputs.darwin_test_matrix) }}
     steps:
       - uses: actions/checkout@v7
@@ -185,6 +187,7 @@ jobs:
           CI_TEST_INDEX: ${{ matrix.shard }}
           CI_TEST_PLAN: ${{ needs.plan.outputs.test_plan_sha256 }}
           CI_TEST_SOURCE: ${{ needs.plan.outputs.source_sha }}
+          FOUNDRY_CI_WINDOWS_SHARDS: ${{ needs.plan.outputs.windows_shards }}
         run: node devops/ci/ci-test-shard.ts --index "$CI_TEST_INDEX" --plan-sha256 "$CI_TEST_PLAN" --source-sha "$CI_TEST_SOURCE" --output "$RUNNER_TEMP/foundry-ci-tests"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
@@ -237,6 +240,7 @@ jobs:
           CI_TEST_SOURCE: ${{ needs.plan.outputs.source_sha }}
           CI_TEST_MODE: ${{ needs.plan.outputs.mode }}
           FOUNDRY_CI_SOURCE_SHA: ${{ inputs.source_sha }}
+          FOUNDRY_CI_WINDOWS_SHARDS: ${{ needs.plan.outputs.windows_shards }}
         run: node devops/ci/ci-verify-tests.ts --input "$RUNNER_TEMP/foundry-test-shards" --plan-sha256 "$CI_TEST_PLAN" --source-sha "$CI_TEST_SOURCE" --output "$RUNNER_TEMP/foundry-tests.json" --mode "$CI_TEST_MODE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ needs.plan.outputs.mode == 'full' }}
@@ -352,8 +356,12 @@ jobs:
           install: false
           cache: ${{ runner.environment == 'github-hosted' }}
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Run remaining canonical platform checks
+      - name: Run canonical platform static and runtime checks (Linux)
+        if: matrix.platform == 'linux-x64'
         run: pnpm ci:platform-checks
+      - name: Run platform-specific golden and build checks (non-Linux)
+        if: matrix.platform != 'linux-x64'
+        run: pnpm golden:diff && pnpm build
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: foundry-ci-package

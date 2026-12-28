@@ -7,8 +7,11 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { parseDocument } from "yaml";
 import {
+  foundryCiExecutionConcurrencyForPlatform,
+  foundryCiSelfHostedWindowsShardCount,
   loadFoundryTestPlan,
   foundryCiTestMatrix,
+  parseFoundryCiWindowsShardCount,
   planFoundryTestShards,
   resolveFoundryCiPlatformHosts,
 } from "../../devops/ci/foundry-ci-plan.ts";
@@ -227,7 +230,7 @@ test("full CI caps macOS runner burst demand while preserving four-platform test
     "${{ fromJSON(needs.plan.outputs.darwin_test_matrix) }}",
   );
   assert.equal(darwinTests["timeout-minutes"], 40);
-  assert.equal(object(darwinTests.strategy)["max-parallel"], 2);
+  assert.equal(object(darwinTests.strategy)["max-parallel"], 4);
   assert.match(String(darwinTests.if), /mode == 'full'/u);
   const plan = loadFoundryTestPlan(root);
   const nonDarwinMatrix = foundryCiTestMatrix(plan, ["win32-x64", "linux-arm64", "linux-x64"]),
@@ -935,4 +938,90 @@ test("isolatedEnvironment allows NO_PROXY host lists and rejects credentialed pr
       else process.env[k] = v;
     }
   }
+});
+
+test("self-hosted CI scales concurrency and compresses Windows shards to 6 while preserving 11-shard GH fallback", (t) => {
+  assert.equal(foundryCiExecutionConcurrencyForPlatform("linux-x64", "github-hosted"), 4);
+  assert.equal(foundryCiExecutionConcurrencyForPlatform("win32-x64", "github-hosted"), 2);
+  assert.equal(foundryCiExecutionConcurrencyForPlatform("darwin-arm64", "github-hosted"), 3);
+  assert.equal(foundryCiExecutionConcurrencyForPlatform("linux-x64", "self-hosted"), 8);
+  assert.equal(foundryCiExecutionConcurrencyForPlatform("linux-arm64", "self-hosted"), 8);
+  assert.equal(foundryCiExecutionConcurrencyForPlatform("darwin-arm64", "self-hosted"), 6);
+  assert.equal(foundryCiExecutionConcurrencyForPlatform("win32-x64", "self-hosted"), 6);
+
+  assert.equal(parseFoundryCiWindowsShardCount(undefined), undefined);
+  assert.equal(parseFoundryCiWindowsShardCount(""), undefined);
+  assert.equal(parseFoundryCiWindowsShardCount("6"), 6);
+  assert.throws(() => parseFoundryCiWindowsShardCount("0"), /Invalid FOUNDRY_CI_WINDOWS_SHARDS/u);
+  assert.throws(() => parseFoundryCiWindowsShardCount("99"), /Invalid FOUNDRY_CI_WINDOWS_SHARDS/u);
+
+  const ghPlan = loadFoundryTestPlan(root);
+  const shPlan = loadFoundryTestPlan(root, 4, {
+    windowsShardCount: foundryCiSelfHostedWindowsShardCount,
+  });
+  const ghWin = ghPlan.platformShards?.["win32-x64"] ?? [];
+  const shWin = shPlan.platformShards?.["win32-x64"] ?? [];
+  assert.equal(ghWin.length, 11);
+  assert.equal(shWin.length, 6);
+  assert.notEqual(ghPlan.planSha256, shPlan.planSha256);
+  const ghFiles = ghWin.flatMap((s) => s.files).sort();
+  const shFiles = shWin.flatMap((s) => s.files).sort();
+  assert.deepEqual(shFiles, ghFiles);
+  assert.equal(new Set(shFiles).size, ghFiles.length);
+
+  // Verify ci-plan emits windows_shards=6 and 14+4=18 shards when self-hosted win32-x64 is enabled.
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-ci-plan-sh-"));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const outputPath = path.join(scratch, "github-output.txt");
+  fs.writeFileSync(outputPath, "", "utf8");
+  const head = spawnSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+  }).stdout.trim();
+  const result = spawnSync(
+    process.execPath,
+    [path.join(root, "devops/ci/ci-plan.ts"), "--github-output"],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_SHA: head,
+        GITHUB_RUN_ID: "12345",
+        GITHUB_OUTPUT: outputPath,
+        FOUNDRY_CI_CAN_SEAL: "false",
+        FOUNDRY_CI_SOURCE_SHA: "",
+        FOUNDRY_CI_BASE_SHA: "",
+        FOUNDRY_CI_ALLOW_LOCAL: "true",
+        FOUNDRY_CI_LOCAL_PLATFORMS: "linux-x64,win32-x64,darwin-arm64,linux-arm64",
+        FOUNDRY_CI_RUN_LABEL: "tg-run-12345-1",
+      },
+    },
+  );
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const outputs = Object.fromEntries(
+    fs
+      .readFileSync(outputPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const index = line.indexOf("=");
+        return [line.slice(0, index), line.slice(index + 1)];
+      }),
+  );
+  assert.equal(outputs.windows_shards, "6");
+  const shMatrix = object(JSON.parse(outputs.test_matrix));
+  assert.equal((shMatrix.include as unknown[]).length, 14);
+
+  // Verify quality-gate runs full static checks on linux-x64 and platform-specific checks on other OSes.
+  const qgSteps = steps(object(object(workflow("quality-gate.yml").jobs)["quality-gate"]));
+  const linuxChecks = qgSteps.find((s) => String(s.run).includes("pnpm ci:platform-checks"));
+  const nonLinuxChecks = qgSteps.find((s) => String(s.run) === "pnpm golden:diff && pnpm build");
+  assert.ok(linuxChecks);
+  assert.equal(linuxChecks.if, "matrix.platform == 'linux-x64'");
+  assert.ok(nonLinuxChecks);
+  assert.equal(nonLinuxChecks.if, "matrix.platform != 'linux-x64'");
 });

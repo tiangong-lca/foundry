@@ -24,6 +24,15 @@ export const foundryCiPlatformTestConcurrency = Object.freeze({
   "win32-x64": 2,
 });
 
+export const foundryCiSelfHostedPlatformTestConcurrency = Object.freeze({
+  "linux-x64": 8,
+  "linux-arm64": 8,
+  "darwin-arm64": 6,
+  "win32-x64": 6,
+});
+
+export const foundryCiSelfHostedWindowsShardCount = 6;
+
 export function foundryCiTestConcurrencyForPlatform(platform: string): number {
   switch (platform) {
     case "linux-x64":
@@ -36,6 +45,24 @@ export function foundryCiTestConcurrencyForPlatform(platform: string): number {
     default:
       throw new Error("Unsupported CI test platform.");
   }
+}
+
+export function foundryCiExecutionConcurrencyForPlatform(
+  platform: string,
+  runnerEnvironment = process.env.RUNNER_ENVIRONMENT,
+): number {
+  const baseline = foundryCiTestConcurrencyForPlatform(platform);
+  if (runnerEnvironment !== "self-hosted") return baseline;
+  return foundryCiSelfHostedPlatformTestConcurrency[platform as FoundryCiPlatformKey];
+}
+
+export function parseFoundryCiWindowsShardCount(raw: string | undefined): number | undefined {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return undefined;
+  if (!/^(?:[1-9]|1[0-6])$/u.test(trimmed)) {
+    throw new Error(`Invalid FOUNDRY_CI_WINDOWS_SHARDS value: ${trimmed}`);
+  }
+  return Number(trimmed);
 }
 
 export type FoundryCiMode = "full" | "pr-fast" | "docs-only" | "version-only";
@@ -256,7 +283,11 @@ export function selectFoundryCiMode(
   return "pr-fast";
 }
 
-export function loadFoundryTestPlan(root: string, count = 4): FoundryTestPlan {
+export function loadFoundryTestPlan(
+  root: string,
+  count = 4,
+  options?: { readonly windowsShardCount?: number },
+): FoundryTestPlan {
   const walk = (relative: string): string[] => {
     const directory = path.join(root, relative);
     if (!fs.lstatSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink())
@@ -309,7 +340,11 @@ export function loadFoundryTestPlan(root: string, count = 4): FoundryTestPlan {
       ? undefined
       : loadFoundryNativeDurations(root, files, input.native_execution);
   const plans = Object.keys(foundryCiPlatformHosts).map((platform) => {
-    const size = configured[platform];
+    const rawSize =
+      platform === "win32-x64" && options?.windowsShardCount !== undefined
+        ? options.windowsShardCount
+        : configured[platform];
+    const size = rawSize;
     if (
       typeof size !== "number" ||
       !Number.isInteger(size) ||
@@ -317,16 +352,38 @@ export function loadFoundryTestPlan(root: string, count = 4): FoundryTestPlan {
       size > (platform === "win32-x64" ? 16 : 8)
     )
       throw new Error("Invalid platform CI shard count.");
+    const needWinExec =
+      platform === "win32-x64" &&
+      input.windows_execution !== undefined &&
+      (size >= 10 || options?.windowsShardCount !== undefined);
+    const winExec = needWinExec
+      ? loadFoundryWindowsExecutionInput(root, files, input.windows_execution)
+      : undefined;
+    const useSelfHostedWinLayout =
+      platform === "win32-x64" &&
+      options?.windowsShardCount !== undefined &&
+      size < 10 &&
+      winExec !== undefined;
+    const platformDurations = useSelfHostedWinLayout
+      ? Object.fromEntries(
+          files
+            .map(
+              (file) => [file, winExec.observedSeconds[file] ?? selectedDurations[file]] as const,
+            )
+            .filter((entry): entry is readonly [string, number] => entry[1] !== undefined),
+        )
+      : selectedDurations;
+    const platformConcurrency = useSelfHostedWinLayout
+      ? foundryCiSelfHostedPlatformTestConcurrency["win32-x64"]
+      : foundryCiTestConcurrencyForPlatform(platform);
     return [
       platform,
       planFoundryTestShards(
         files,
-        selectedDurations,
+        platformDurations,
         size,
-        platform === "win32-x64" && size >= 10 && input.windows_execution !== undefined
-          ? loadFoundryWindowsExecutionInput(root, files, input.windows_execution)
-          : undefined,
-        foundryCiTestConcurrencyForPlatform(platform),
+        platform === "win32-x64" && size >= 10 ? winExec : undefined,
+        platformConcurrency,
         native?.[platform],
       ),
     ] as const;

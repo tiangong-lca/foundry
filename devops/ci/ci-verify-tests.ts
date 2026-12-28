@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { loadFoundryTestPlan } from "./foundry-ci-plan.ts";
+import { loadFoundryTestPlan, parseFoundryCiWindowsShardCount } from "./foundry-ci-plan.ts";
 import { foundryCiPlatforms, verifyFoundryTestShards } from "./foundry-ci-results.ts";
 import { readFoundryReleaseGit as git } from "../release/foundry-release-contract.ts";
 import { readFoundryReleaseArtifact } from "../release/foundry-release-prepared.ts";
@@ -42,7 +42,8 @@ function main(args: readonly string[]): void {
     git(root, ["status", "--porcelain", "--untracked-files=all"]).trim()
   )
     throw new Error("CI verification requires the exact clean source checkout.");
-  const plan = loadFoundryTestPlan(root);
+  const windowsShardCount = parseFoundryCiWindowsShardCount(process.env.FOUNDRY_CI_WINDOWS_SHARDS);
+  const plan = loadFoundryTestPlan(root, 4, { windowsShardCount });
   if (plan.planSha256 !== digest)
     throw new Error("CI verification plan differs from the selected digest.");
   if (!fs.lstatSync(input).isDirectory() || fs.lstatSync(input).isSymbolicLink())

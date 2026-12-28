@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  foundryCiSelfHostedWindowsShardCount,
   loadFoundryTestPlan,
   selectFoundryCiMode,
   foundryCiTestMatrix,
@@ -32,7 +33,15 @@ function main(args: readonly string[]): void {
   const forceFull = process.env.FOUNDRY_CI_FORCE_FULL === "true";
   const dependabotPr = process.env.FOUNDRY_CI_DEPENDABOT_PR === "true";
   let mode: string = selectFoundryCiMode(event, reusable, inspection, { forceFull, dependabotPr });
-  const tests = loadFoundryTestPlan(root);
+  const platformHosts = resolveFoundryCiPlatformHosts({
+    allowLocal: process.env.FOUNDRY_CI_ALLOW_LOCAL === "true",
+    localPlatforms: process.env.FOUNDRY_CI_LOCAL_PLATFORMS,
+    runLabel: process.env.FOUNDRY_CI_RUN_LABEL,
+  });
+  const windowsShardCount = Array.isArray(platformHosts["win32-x64"])
+    ? foundryCiSelfHostedWindowsShardCount
+    : undefined;
+  const tests = loadFoundryTestPlan(root, 4, { windowsShardCount });
   let reuse: Record<string, unknown> = {};
   let capsuleName = "";
   if (
@@ -52,11 +61,6 @@ function main(args: readonly string[]): void {
     );
     if (reuse.reused === true) mode = "reused";
   }
-  const platformHosts = resolveFoundryCiPlatformHosts({
-    allowLocal: process.env.FOUNDRY_CI_ALLOW_LOCAL === "true",
-    localPlatforms: process.env.FOUNDRY_CI_LOCAL_PLATFORMS,
-    runLabel: process.env.FOUNDRY_CI_RUN_LABEL,
-  });
   const testMatrix =
     mode === "full"
       ? foundryCiTestMatrix(tests, ["win32-x64", "linux-arm64", "linux-x64"], platformHosts)
@@ -81,7 +85,7 @@ function main(args: readonly string[]): void {
       throw new Error("CI outputs require the owning GitHub job.");
     fs.appendFileSync(
       output,
-      `mode=${mode}\nsource_sha=${source}\ntest_plan_sha256=${tests.planSha256}\nshards=${JSON.stringify(tests.shards.map((shard) => shard.index))}\ntest_matrix=${JSON.stringify(testMatrix)}\ndarwin_test_matrix=${JSON.stringify(darwinTestMatrix)}\nlinux_runner=${JSON.stringify(platformHosts["linux-x64"])}\nplatform_runners=${JSON.stringify(platformHosts)}\ncapsule_name=${capsuleName}\nrun_id=${process.env.GITHUB_RUN_ID ?? ""}\nreuse_verified=${reuse.reused === true}\npackage_sha256=${String(reuse.package_sha256 ?? "")}\npackage_manifest_sha256=${String(reuse.package_manifest_sha256 ?? "")}\nsealable=${sealable}\n`,
+      `mode=${mode}\nsource_sha=${source}\ntest_plan_sha256=${tests.planSha256}\nshards=${JSON.stringify(tests.shards.map((shard) => shard.index))}\nwindows_shards=${windowsShardCount ?? ""}\ntest_matrix=${JSON.stringify(testMatrix)}\ndarwin_test_matrix=${JSON.stringify(darwinTestMatrix)}\nlinux_runner=${JSON.stringify(platformHosts["linux-x64"])}\nplatform_runners=${JSON.stringify(platformHosts)}\ncapsule_name=${capsuleName}\nrun_id=${process.env.GITHUB_RUN_ID ?? ""}\nreuse_verified=${reuse.reused === true}\npackage_sha256=${String(reuse.package_sha256 ?? "")}\npackage_manifest_sha256=${String(reuse.package_manifest_sha256 ?? "")}\nsealable=${sealable}\n`,
       "utf8",
     );
   }

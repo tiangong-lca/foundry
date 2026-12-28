@@ -946,7 +946,7 @@ test("self-hosted CI scales concurrency and compresses Windows shards to 6 while
   assert.equal(foundryCiExecutionConcurrencyForPlatform("darwin-arm64", "github-hosted"), 3);
   assert.equal(foundryCiExecutionConcurrencyForPlatform("linux-x64", "self-hosted"), 8);
   assert.equal(foundryCiExecutionConcurrencyForPlatform("linux-arm64", "self-hosted"), 8);
-  assert.equal(foundryCiExecutionConcurrencyForPlatform("darwin-arm64", "self-hosted"), 6);
+  assert.equal(foundryCiExecutionConcurrencyForPlatform("darwin-arm64", "self-hosted"), 3);
   assert.equal(foundryCiExecutionConcurrencyForPlatform("win32-x64", "self-hosted"), 6);
 
   assert.equal(parseFoundryCiWindowsShardCount(undefined), undefined);

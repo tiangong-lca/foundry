@@ -27,7 +27,7 @@ export const foundryCiPlatformTestConcurrency = Object.freeze({
 export const foundryCiSelfHostedPlatformTestConcurrency = Object.freeze({
   "linux-x64": 8,
   "linux-arm64": 8,
-  "darwin-arm64": 6,
+  "darwin-arm64": 3,
   "win32-x64": 6,
 });
 

@@ -82,6 +82,7 @@ async function main(args: readonly string[]): Promise<void> {
   if (managedFeedback.root) environment[managedDiagnosticsEnvironment] = managedFeedback.root;
   delete environment.NODE_OPTIONS;
   delete environment.NODE_TEST_CONTEXT;
+  delete environment.FOUNDRY_CI_WINDOWS_SHARDS;
   const started = performance.now();
   let processSignal: NodeJS.Signals | null = null;
   const exitCode = await new Promise<number>((resolve, reject) => {

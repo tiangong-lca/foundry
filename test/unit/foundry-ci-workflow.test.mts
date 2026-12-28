@@ -1020,8 +1020,16 @@ test("self-hosted CI scales concurrency and compresses Windows shards to 6 while
   const qgSteps = steps(object(object(workflow("quality-gate.yml").jobs)["quality-gate"]));
   const linuxChecks = qgSteps.find((s) => String(s.run).includes("pnpm ci:platform-checks"));
   const nonLinuxChecks = qgSteps.find((s) => String(s.run) === "pnpm golden:diff && pnpm build");
+  const qgSetup = qgSteps.find((s) => String(s.uses).startsWith("pnpm/setup@"));
   assert.ok(linuxChecks);
   assert.equal(linuxChecks.if, "matrix.platform == 'linux-x64'");
   assert.ok(nonLinuxChecks);
   assert.equal(nonLinuxChecks.if, "matrix.platform != 'linux-x64'");
+  assert.equal(object(qgSetup?.with).cache, false);
+
+  // Verify ci-test-shard passes { windowsShardCount } on both pre-run and post-run plan checks.
+  const shardScript = fs.readFileSync(path.join(root, "devops/ci/ci-test-shard.ts"), "utf8");
+  const planCalls = shardScript.match(/loadFoundryTestPlan\([^)]*\)/gu) ?? [];
+  assert.equal(planCalls.length, 2);
+  assert.ok(planCalls.every((call) => call.includes("windowsShardCount")));
 });

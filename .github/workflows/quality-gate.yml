@@ -354,7 +354,7 @@ jobs:
         with:
           runtime: node@24.19.0
           install: false
-          cache: ${{ runner.environment == 'github-hosted' }}
+          cache: false
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run canonical platform static and runtime checks (Linux)
         if: matrix.platform == 'linux-x64'

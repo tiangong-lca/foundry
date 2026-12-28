@@ -145,7 +145,7 @@ async function main(args: readonly string[]): Promise<void> {
     if (executed.size !== shard.files.length)
       errors.push("Test execution inventory differs from the selected shard.");
     cleanSource();
-    if (loadFoundryTestPlan(root).planSha256 !== expectedPlan)
+    if (loadFoundryTestPlan(root, 4, { windowsShardCount }).planSha256 !== expectedPlan)
       errors.push("Test inventory changed during execution.");
   } catch (error) {
     errors.push(error instanceof Error ? error.message : "Invalid test execution evidence.");

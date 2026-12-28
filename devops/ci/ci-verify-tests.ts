@@ -71,7 +71,16 @@ function main(args: readonly string[]): void {
     records.push(row);
   }
   const selectedPlatforms = mode === "pr-fast" ? (["linux-x64"] as const) : foundryCiPlatforms;
-  const summary = verifyFoundryTestShards(records, source, plan, selectedPlatforms);
+  const verified = verifyFoundryTestShards(records, source, plan, selectedPlatforms);
+  const canonicalPlan = windowsShardCount === undefined ? plan : loadFoundryTestPlan(root);
+  const summary =
+    windowsShardCount !== undefined && plan.planSha256 !== canonicalPlan.planSha256
+      ? {
+          ...verified,
+          windows_shards: windowsShardCount,
+          canonical_plan_sha256: canonicalPlan.planSha256,
+        }
+      : verified;
   fs.writeFileSync(output, `${JSON.stringify(summary, null, 2)}\n`, { flag: "wx", mode: 0o644 });
   process.stdout.write(`${JSON.stringify(summary)}\n`);
 }

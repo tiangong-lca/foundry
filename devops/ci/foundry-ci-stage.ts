@@ -247,12 +247,25 @@ export function validateStageEvidence(directory: string, expected: CapsuleExpect
     const summary = read("test-summary.json"),
       aggregate = read("runtime-aggregate.json");
     sourceMatches(aggregate.source, expected);
+    const canonicalPlan = loadFoundryTestPlan(root);
+    const summaryWindowsShards =
+      typeof summary.windows_shards === "number" &&
+      Number.isInteger(summary.windows_shards) &&
+      summary.windows_shards >= 1 &&
+      summary.windows_shards <= 16
+        ? summary.windows_shards
+        : undefined;
+    const planMatches =
+      summary.plan_sha256 === expected.identity.test_plan_sha256 ||
+      (summaryWindowsShards !== undefined &&
+        summary.canonical_plan_sha256 === expected.identity.test_plan_sha256 &&
+        summary.plan_sha256 ===
+          loadFoundryTestPlan(root, 4, { windowsShardCount: summaryWindowsShards }).planSha256);
     if (
       summary.schema !== "tiangong-foundry.ci-test-summary.v1" ||
       summary.source !== expected.identity.source.commit ||
-      summary.plan_sha256 !== expected.identity.test_plan_sha256 ||
-      summary.files_per_platform !==
-        loadFoundryTestPlan(root).shards.reduce((n, s) => n + s.files.length, 0) ||
+      !planMatches ||
+      summary.files_per_platform !== canonicalPlan.shards.reduce((n, s) => n + s.files.length, 0) ||
       aggregate.schema !== "tiangong-foundry.runtime-aggregate.v1" ||
       aggregate.status !== "verified" ||
       aggregate.scope !== "source-candidate"

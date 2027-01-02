@@ -273,16 +273,28 @@ function readThreadAccountGuard(input: {
   return guardPath;
 }
 
+type StandaloneCliEnvBinding = {
+  bin: string;
+  expectationFile: string;
+  expectationSha256: string;
+};
+
 function buildRestrictedEnvironment(input: {
   processEnv: NodeJS.ProcessEnv;
   profileName: string;
   profile: AccountProfile;
   threadGuardPath: string | null;
   receipt?: AuthIdentityReceipt;
+  standaloneCliEnv?: StandaloneCliEnvBinding | null;
 }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of SYSTEM_ENV_ALLOWLIST) {
     if (typeof input.processEnv[key] === "string") env[key] = input.processEnv[key];
+  }
+  if (input.standaloneCliEnv) {
+    env.TIANGONG_LCA_CLI_BIN = input.standaloneCliEnv.bin;
+    env.TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_FILE = input.standaloneCliEnv.expectationFile;
+    env.TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_SHA256 = input.standaloneCliEnv.expectationSha256;
   }
   env.TIANGONG_LCA_API_BASE_URL = input.profile.apiBaseUrl ?? "";
   env.TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY = input.profile.publishableKey ?? "";
@@ -385,10 +397,13 @@ export function runWithLcaAccount(
   let identityPrefixArgs: string[];
   let expectedCliPackageName: string;
   let expectedCliPackageVersion: string;
+  let standaloneCliEnv: StandaloneCliEnvBinding | null = null;
   if (!dependencies.resolveInstalledCli && token(processEnv.TIANGONG_LCA_CLI_BIN)) {
     try {
       const standalone = resolveVerifiedStandaloneCliEnv(processEnv);
-      if (!standalone.packageVersion) {
+      const expFile = token(processEnv.TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_FILE);
+      const expSha = token(processEnv.TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_SHA256);
+      if (!standalone.packageVersion || !expFile || !expSha) {
         throw new AccountWrapperError(
           "Standalone TIANGONG_LCA_CLI_BIN in account wrapper requires TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_FILE and TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_SHA256.",
           2,
@@ -398,6 +413,11 @@ export function runWithLcaAccount(
       identityPrefixArgs = [...standalone.args];
       expectedCliPackageName = EXPECTED_CLI_PACKAGE;
       expectedCliPackageVersion = standalone.packageVersion;
+      standaloneCliEnv = {
+        bin: standalone.binPath,
+        expectationFile: expFile,
+        expectationSha256: expSha,
+      };
     } catch (error) {
       if (error instanceof AccountWrapperError) throw error;
       throw new AccountWrapperError(
@@ -493,6 +513,7 @@ export function runWithLcaAccount(
     profile,
     threadGuardPath,
     receipt,
+    standaloneCliEnv,
   });
   let commandResult: SpawnResult;
   try {

@@ -425,10 +425,16 @@ export function qualifyFoundryRuntime(
       "CLI runtime bytes do not match the independently selected C1 expectation.",
     );
   }
-  if (cli.package.version !== "0.4.6" || cli.platform !== context.platform)
+  const isStandaloneBinary = "scope" in cli && cli.scope === "cli-binary";
+  const versionAllowed = isStandaloneBinary
+    ? cli.package.version === "0.5.0"
+    : cli.package.version === "0.4.6";
+  if (!versionAllowed || cli.platform !== context.platform)
     fail(
       "runtime_cli_unqualified",
-      "Foundry requires the exact CLI 0.4.6 C1 runtime on the selected platform.",
+      isStandaloneBinary
+        ? "Foundry requires the approved standalone CLI 0.5.0 runtime on the selected platform."
+        : "Foundry requires the exact CLI 0.4.6 C1 runtime on the selected platform.",
     );
   const cliExpectation = Object.freeze({ ...(options.cliExpectation as CliRuntimeExpectation) });
   if (cliExpectation.schema !== CLI_RUNTIME_EXPECTATION_SCHEMA)

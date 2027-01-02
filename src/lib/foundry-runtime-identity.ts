@@ -34,7 +34,7 @@ function resultRecord(value: unknown): Record<string, unknown> {
 
 export function readFoundryCliIdentityResult(stdout: string, packageVersion: string): unknown {
   const value: unknown = JSON.parse(stdout);
-  if (packageVersion !== "0.4.6") return value;
+  if (packageVersion !== "0.4.6" && packageVersion !== "0.5.0") return value;
   const envelope = resultRecord(value);
   if (
     envelope.schemaVersion !== 1 ||

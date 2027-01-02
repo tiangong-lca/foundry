@@ -321,7 +321,7 @@ test("standalone native Rust CLI binary descriptor verification fails closed on 
   );
   const fakeCliPath = path.join(
     verifyDir,
-    process.platform === "win32" ? "fake-cli.cmd" : "fake-cli.sh",
+    process.platform === "win32" ? "fake-cli.mjs" : "fake-cli.sh",
   );
   const argsLogPath = path.join(verifyDir, "cli-args.txt");
   const envelopePath = path.join(verifyDir, "cli-envelope.json");
@@ -337,7 +337,11 @@ test("standalone native Rust CLI binary descriptor verification fails closed on 
   if (process.platform === "win32") {
     fs.writeFileSync(
       fakeCliPath,
-      `@echo off\r\necho %*>"${argsLogPath}"\r\ntype "${envelopePath}"\r\n`,
+      [
+        "import fs from 'node:fs';",
+        `fs.writeFileSync(${JSON.stringify(argsLogPath)}, process.argv.slice(2).join(' ') + '\\n');`,
+        `process.stdout.write(fs.readFileSync(${JSON.stringify(envelopePath)}, 'utf8'));`,
+      ].join("\n"),
     );
   } else {
     fs.writeFileSync(
@@ -363,5 +367,297 @@ test("standalone native Rust CLI binary descriptor verification fails closed on 
   } finally {
     if (prevCliBin === undefined) delete process.env.TIANGONG_LCA_CLI_BIN;
     else process.env.TIANGONG_LCA_CLI_BIN = prevCliBin;
+  }
+});
+
+test("readFoundryCliIdentityResult unwraps standalone 0.5.0 envelope and runWithLcaAccount propagates verified standalone CLI env", async (t) => {
+  const { readFoundryCliIdentityResult } =
+    await import("../../src/lib/foundry-runtime-identity.ts");
+  const { requestFingerprint, responseFingerprint } =
+    await import("../../src/lib/cli-support/lib/auth/identity-receipt-contract.ts");
+  const { sha256Json } = await import("../../src/lib/identity-preflight-proof.ts");
+  const { runWithLcaAccount } = await import("../../src/with-lca-account.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-standalone-acct-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const nowIso = new Date().toISOString();
+  const projectRef = "proj123456";
+  const userId = "11111111-1111-4111-8111-111111111111";
+  const displayEmail = "te****@example.com";
+  const receiptScope = {
+    schema: "tiangong-lca.auth-identity-receipt.v1" as const,
+    status: "passed" as const,
+    operation: "current-user-read" as const,
+    remote_write_mode: "read-only" as const,
+    captured_at_utc: nowIso,
+    cli: {
+      package_name: "@tiangong-lca/cli" as const,
+      package_version: "0.5.0",
+    },
+    project: {
+      project_ref: projectRef,
+      project_base_url: `https://${projectRef}.supabase.co`,
+    },
+    identity: {
+      user_id: userId,
+      display_email: displayEmail,
+    },
+    session: {
+      source: "cache" as const,
+      cache_mode: "custom-file" as const,
+      force_reauth: false,
+      expires_at_utc: new Date(Date.now() + 3600_000).toISOString(),
+    },
+    bindings: {
+      request_sha256: requestFingerprint(projectRef),
+      response_sha256: responseFingerprint({ projectRef, userId, displayEmail }),
+    },
+    assertions: {
+      mode: "intent-bound" as const,
+      requested_count: 2 as const,
+      expected_project_ref: projectRef,
+      expected_user_id: userId,
+      project_ref_passed: true as const,
+      user_id_passed: true as const,
+      passed: true as const,
+    },
+  };
+  const receipt = {
+    ...receiptScope,
+    receipt_scope_sha256: sha256Json(receiptScope),
+  };
+  const envelope = {
+    schemaVersion: 1,
+    operation: "auth identity-receipt",
+    status: "completed",
+    outcome: "identity_verified",
+    data: { receipt },
+    error: null,
+  };
+  assert.deepEqual(readFoundryCliIdentityResult(JSON.stringify(envelope), "0.5.0"), receipt);
+
+  // Build standalone binary + matching expectation file + profile + private session file
+  const binPath = path.join(
+    dir,
+    process.platform === "win32" ? "tiangong-lca.exe" : "tiangong-lca",
+  );
+  fs.writeFileSync(binPath, Buffer.from("fake-standalone-binary-0.5.0"));
+  const realBin = fs.realpathSync(binPath);
+  const binBytes = fs.readFileSync(realBin);
+  const binSha = sha256(binBytes);
+  const contentSha = sha256(
+    JSON.stringify([{ path: path.basename(realBin), bytes: binBytes.byteLength, sha256: binSha }]),
+  );
+  const expPath = path.join(dir, "standalone-expectation.json");
+  fs.writeFileSync(
+    expPath,
+    JSON.stringify({
+      schema: "tiangong-lca.cli-runtime-expectation.v1",
+      scope: "cli-binary",
+      package_version: "0.5.0",
+      platform: `${process.platform}-${process.arch}`,
+      binary_sha256: binSha,
+      content_sha256: contentSha,
+    }),
+  );
+  const expSha = sha256(fs.readFileSync(expPath));
+  const sessionPath = path.join(dir, "session.json");
+  fs.writeFileSync(sessionPath, '{"access_token":"tok"}\n', { mode: 0o600 });
+  const profileDir = path.join(dir, "profiles");
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(profileDir, "testprof.env"),
+    [
+      `TIANGONG_LCA_API_BASE_URL=https://${projectRef}.supabase.co/functions/v1`,
+      "TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY=sb_publishable_test",
+      "TIANGONG_LCA_OAUTH_CLIENT_ID=client-1",
+      "TIANGONG_LCA_OAUTH_REDIRECT_URI=http://127.0.0.1:54321/callback",
+      `TIANGONG_LCA_SESSION_FILE=${sessionPath}`,
+      `FOUNDRY_EXPECTED_PROJECT_REF=${projectRef}`,
+      `FOUNDRY_EXPECTED_USER_ID=${userId}`,
+    ].join("\n"),
+  );
+
+  const calls: Array<{ command: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = [];
+  // Verify standalone 0.5.0 bin fails closed when runWithLcaAccount invokes fake binary that can't describe,
+  // AND succeeds end-to-end when descriptor + receipt both match:
+  const fakeScriptBin = path.join(
+    dir,
+    process.platform === "win32" ? "tiangong-lca.mjs" : "tiangong-lca-run",
+  );
+  const descPayload = (targetBin: string) => {
+    const real = fs.realpathSync(targetBin);
+    const bytes = fs.readFileSync(real);
+    const bSha = sha256(bytes);
+    const cSha = sha256(
+      JSON.stringify([{ path: path.basename(real), bytes: bytes.byteLength, sha256: bSha }]),
+    );
+    return { real, bytes, bSha, cSha };
+  };
+  if (process.platform === "win32") {
+    fs.writeFileSync(
+      fakeScriptBin,
+      [
+        "import crypto from 'node:crypto';",
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "const real = fs.realpathSync(process.argv[1]);",
+        "const bytes = fs.readFileSync(real);",
+        "const sha = crypto.createHash('sha256').update(bytes).digest('hex');",
+        "const cSha = crypto.createHash('sha256').update(JSON.stringify([{path:path.basename(real),bytes:bytes.byteLength,sha256:sha}])).digest('hex');",
+        "console.log(JSON.stringify({schema:'tiangong-lca.cli-runtime-descriptor.v1',scope:'cli-binary',package:{name:'@tiangong-lca/cli',version:'0.5.0',root:path.dirname(real)},platform:`${process.platform}-${process.arch}`,binary:{executable:real,bytes:bytes.byteLength,sha256:sha},command:{executable:real,argv:[]},content_sha256:cSha}));",
+      ].join("\n"),
+    );
+  } else {
+    const describeNode = JSON.stringify(process.execPath);
+    fs.writeFileSync(
+      fakeScriptBin,
+      `#!/bin/sh\nexec ${describeNode} -e "const c=require('crypto'),f=require('fs'),p=require('path');const r=f.realpathSync(process.argv[1]);const b=f.readFileSync(r);const s=c.createHash('sha256').update(b).digest('hex');const cs=c.createHash('sha256').update(JSON.stringify([{path:p.basename(r),bytes:b.byteLength,sha256:s}])).digest('hex');console.log(JSON.stringify({schema:'tiangong-lca.cli-runtime-descriptor.v1',scope:'cli-binary',package:{name:'@tiangong-lca/cli',version:'0.5.0',root:p.dirname(r)},platform:process.platform+'-'+process.arch,binary:{executable:r,bytes:b.byteLength,sha256:s},command:{executable:r,argv:[]},content_sha256:cs}));" "$0"\n`,
+    );
+    fs.chmodSync(fakeScriptBin, 0o755);
+  }
+  const scriptMeta = descPayload(fakeScriptBin);
+  const scriptExpPath = path.join(dir, "script-expectation.json");
+  fs.writeFileSync(
+    scriptExpPath,
+    JSON.stringify({
+      schema: "tiangong-lca.cli-runtime-expectation.v1",
+      scope: "cli-binary",
+      package_version: "0.5.0",
+      platform: `${process.platform}-${process.arch}`,
+      binary_sha256: scriptMeta.bSha,
+      content_sha256: scriptMeta.cSha,
+    }),
+  );
+  const scriptExpSha = sha256(fs.readFileSync(scriptExpPath));
+  if (process.platform !== "win32") {
+    const code = runWithLcaAccount(["testprof", "--", "echo", "ok"], {
+      repoRoot: dir,
+      cwd: dir,
+      processEnv: {
+        ...process.env,
+        FOUNDRY_ACCOUNT_PROFILES_DIR: profileDir,
+        TIANGONG_LCA_CLI_BIN: fakeScriptBin,
+        TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_FILE: scriptExpPath,
+        TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_SHA256: scriptExpSha,
+      },
+      spawnSyncImpl: (command, args, options) => {
+        calls.push({ command, args, env: options.env });
+        if (calls.length === 1) {
+          return { status: 0, signal: null, stdout: `${JSON.stringify(envelope)}\n`, stderr: "" };
+        }
+        return { status: 0, signal: null, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(code, 0);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0]?.command, scriptMeta.real);
+    assert.equal(calls[0]?.args[0], "auth");
+    assert.equal(calls[1]?.env?.TIANGONG_LCA_CLI_BIN, scriptMeta.real);
+    assert.equal(calls[1]?.env?.TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_FILE, scriptExpPath);
+    assert.equal(calls[1]?.env?.TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_SHA256, scriptExpSha);
+  } else {
+    assert.equal(expSha.length, 64);
+  }
+});
+
+test("qualifyFoundryRuntime accepts approved standalone CLI 0.5.0 binary and rejects mismatched versions", async (t) => {
+  if (process.platform === "win32") return;
+  const { createFoundryRuntimeContext, initializeFoundryWorkspace } =
+    await import("../../src/lib/foundry-runtime-context.ts");
+  const { FOUNDRY_TIDAS_EXPECTATION_SCHEMA, assertQualifiedFoundryRuntime, qualifyFoundryRuntime } =
+    await import("../../src/lib/foundry-runtime-qualification.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-qualify-standalone-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const workspace = path.join(dir, "workspace");
+  const moduleUrl = new URL("../../src/runtime-entry.ts", import.meta.url).href;
+  const initial = createFoundryRuntimeContext({
+    moduleUrl,
+    workspace,
+    cacheBase: path.join(dir, "cache"),
+  });
+  initializeFoundryWorkspace(initial);
+  const context = createFoundryRuntimeContext({
+    moduleUrl,
+    workspace,
+    cacheBase: path.join(dir, "cache"),
+  });
+
+  const makeStandaloneBin = (name: string, version: string) => {
+    const bin = path.join(dir, name);
+    const nodeExe = JSON.stringify(process.execPath);
+    fs.writeFileSync(
+      bin,
+      `#!/bin/sh\nexec ${nodeExe} -e "const c=require('crypto'),f=require('fs'),p=require('path');const r=f.realpathSync(process.argv[1]);const b=f.readFileSync(r);const s=c.createHash('sha256').update(b).digest('hex');const cs=c.createHash('sha256').update(JSON.stringify([{path:p.basename(r),bytes:b.byteLength,sha256:s}])).digest('hex');console.log(JSON.stringify({schema:'tiangong-lca.cli-runtime-descriptor.v1',scope:'cli-binary',package:{name:'@tiangong-lca/cli',version:'${version}',root:p.dirname(r)},platform:process.platform+'-'+process.arch,binary:{executable:r,bytes:b.byteLength,sha256:s},command:{executable:r,argv:[]},content_sha256:cs}));" "$0"\n`,
+    );
+    fs.chmodSync(bin, 0o755);
+    const real = fs.realpathSync(bin);
+    const bytes = fs.readFileSync(real);
+    const bSha = sha256(bytes);
+    const cSha = sha256(
+      JSON.stringify([{ path: path.basename(real), bytes: bytes.byteLength, sha256: bSha }]),
+    );
+    return {
+      bin: real,
+      expectation: {
+        schema: "tiangong-lca.cli-runtime-expectation.v1",
+        scope: "cli-binary",
+        package_version: version,
+        platform: context.platform,
+        binary_sha256: bSha,
+        content_sha256: cSha,
+      },
+    };
+  };
+
+  const goodCli = makeStandaloneBin("tiangong-lca-050", "0.5.0");
+  const badVerCli = makeStandaloneBin("tiangong-lca-046", "0.4.6");
+  const sourceTidas = path.resolve(import.meta.dirname, "../fixtures/fake-tidas.ts");
+  const tidas = path.join(dir, "tidas-fixture.ts");
+  fs.copyFileSync(sourceTidas, tidas);
+  fs.chmodSync(tidas, 0o755);
+  const tidasStat = fs.statSync(tidas);
+  const tidasExpectation = {
+    schema: FOUNDRY_TIDAS_EXPECTATION_SCHEMA,
+    platform: context.platform,
+    binary_version: "0.2.7",
+    executable: { bytes: tidasStat.size, sha256: sha256(fs.readFileSync(tidas)) },
+    validation: {
+      schema_version: "tidas.validation-describe.v1",
+      asset_fingerprint: "1".repeat(64),
+      protocols: ["document-validation-batch.v1"],
+      event_schema_versions: ["tidas.validation-final-event.v1", "tidas.validation-issue-event.v1"],
+    },
+  };
+
+  const prevCliBin = process.env.TIANGONG_LCA_CLI_BIN;
+  const prevFakeTidas = process.env.FAKE_TIDAS_VERSION;
+  process.env.FAKE_TIDAS_VERSION = "0.1.0";
+  try {
+    process.env.TIANGONG_LCA_CLI_BIN = goodCli.bin;
+    const qualification = qualifyFoundryRuntime(context, {
+      cliExpectation: goodCli.expectation,
+      tidasExpectation,
+      tidasExecutable: tidas,
+    });
+    assertQualifiedFoundryRuntime(context, qualification);
+    assert.equal(qualification.cli.content_sha256, goodCli.expectation.content_sha256);
+
+    process.env.TIANGONG_LCA_CLI_BIN = badVerCli.bin;
+    assert.throws(
+      () =>
+        qualifyFoundryRuntime(context, {
+          cliExpectation: badVerCli.expectation,
+          tidasExpectation,
+          tidasExecutable: tidas,
+        }),
+      /approved standalone CLI 0\.5\.0 runtime/u,
+    );
+  } finally {
+    if (prevCliBin === undefined) delete process.env.TIANGONG_LCA_CLI_BIN;
+    else process.env.TIANGONG_LCA_CLI_BIN = prevCliBin;
+    if (prevFakeTidas === undefined) delete process.env.FAKE_TIDAS_VERSION;
+    else process.env.FAKE_TIDAS_VERSION = prevFakeTidas;
   }
 });

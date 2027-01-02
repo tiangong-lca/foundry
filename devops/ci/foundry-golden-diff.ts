@@ -540,7 +540,7 @@ function normalizeKnownContractMigration(value: JsonRecord): JsonRecord {
     typeof value.sha256 === "string"
   ) {
     const assetName = value.path.match(
-      /(?:^|[\\/])assets[\\/]tidas-schemas[\\/](tidas_(?:flows_elementary_category|locations_category)\.json)$/u,
+      /(?:^|[\\/])(?:assets|specs)[\\/]tidas-schemas[\\/](tidas_(?:flows_elementary_category|locations_category)\.json)$/u,
     )?.[1];
     const migrationHashes = assetName ? cliSchemaAssetMigrationHashes.get(assetName) : undefined;
     if (migrationHashes?.has(`${value.bytes}:${value.sha256}`)) {
@@ -638,6 +638,7 @@ function normalize(value: unknown): unknown {
       /(?:\.\.[\\/](?:cli|tiangong-lca-cli)|node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?@tiangong-lca[\\/]cli)[\\/]assets[\\/]tidas-schemas/gu,
       "<cli-schema-assets>",
     )
+    .replace(/(?:<repo-root>[\\/])?specs[\\/]tidas-schemas/gu, "<cli-schema-assets>")
     .replace(skillsPackageCommandPattern, "<skills-runtime>")
     .replace(skillsCommandReferencePattern, "<skills-runtime>")
     .replace(/'([A-Za-z0-9_./:@%+=,<>-]+)'/gu, "$1")

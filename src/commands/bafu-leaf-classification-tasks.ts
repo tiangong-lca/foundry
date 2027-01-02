@@ -14,7 +14,7 @@ import {
   projectBafuLeafClassificationTaskArtifacts,
   type BafuLeafTaskProjectionHelpers,
 } from "../lib/bafu-classification/task-preparation.ts";
-import { resolveInstalledTiangongLcaCliPackage } from "../lib/foundry-runtime-utils.ts";
+import { resolveBundledFoundryTidasSchemaSource } from "../lib/foundry-tidas-source.ts";
 
 interface JsonRecord {
   [key: string]: unknown;
@@ -41,7 +41,7 @@ const DEFAULT_MAX_EXCHANGE_REFS = 48;
 const DEFAULT_MAX_REFERENCES = 48;
 
 function installedCliSchemaPath(fileName: string): string {
-  return path.join(resolveInstalledTiangongLcaCliPackage().schemaDir, fileName);
+  return path.join(resolveBundledFoundryTidasSchemaSource().schemaDir, fileName);
 }
 
 const bafuLeafRuntimeKeys = [

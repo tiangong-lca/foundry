@@ -5,8 +5,10 @@ import path from "node:path";
 import {
   CLI_RUNTIME_EXPECTATION_SCHEMA,
   assertCliRuntimeMatches,
+  assertStandaloneCliRuntimeMatches,
   type CliRuntimeDescriptor,
   type CliRuntimeExpectation,
+  type StandaloneCliRuntimeDescriptor,
 } from "./cli-support/runtime.ts";
 import {
   assertFoundryRuntimeContext,
@@ -210,7 +212,22 @@ function locateInstalledCliPackageRoot(): string | null {
   }
 }
 
-function verifyCliRuntimeWithStatGuard(rawExpectation: unknown): CliRuntimeDescriptor {
+function isStandaloneCliExpectation(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const exp = raw as Record<string, unknown>;
+  return (
+    exp.scope === "cli-binary" ||
+    "binary_sha256" in exp ||
+    (!("node_version" in exp) && !("node_sha256" in exp))
+  );
+}
+
+function verifyCliRuntimeWithStatGuard(
+  rawExpectation: unknown,
+): CliRuntimeDescriptor | StandaloneCliRuntimeDescriptor {
+  if (isStandaloneCliExpectation(rawExpectation) && process.env.TIANGONG_LCA_CLI_BIN) {
+    return assertStandaloneCliRuntimeMatches(process.env.TIANGONG_LCA_CLI_BIN, rawExpectation);
+  }
   let cacheKey: string | null = null;
   try {
     const cliRoot = locateInstalledCliPackageRoot();
@@ -372,7 +389,7 @@ function observeTidas(
 
 function portableIdentity(
   context: FoundryRuntimeContext,
-  cli: CliRuntimeDescriptor,
+  cli: CliRuntimeDescriptor | StandaloneCliRuntimeDescriptor,
   cliExpectation: CliRuntimeExpectation,
   tidasExpectation: FoundryTidasRuntimeExpectation,
 ) {
@@ -399,7 +416,7 @@ export function qualifyFoundryRuntime(
   },
 ): QualifiedFoundryRuntime {
   assertFoundryRuntimeContext(context);
-  let cli: CliRuntimeDescriptor;
+  let cli: CliRuntimeDescriptor | StandaloneCliRuntimeDescriptor;
   try {
     cli = verifyCliRuntimeWithStatGuard(options.cliExpectation);
   } catch {
@@ -446,7 +463,7 @@ export function assertQualifiedFoundryRuntime(
       "runtime_qualification_unverified",
       "Serialized or copied runtime qualification is not execution authority.",
     );
-  let cli: CliRuntimeDescriptor;
+  let cli: CliRuntimeDescriptor | StandaloneCliRuntimeDescriptor;
   try {
     cli = verifyCliRuntimeWithStatGuard(qualification.cli.expectation);
   } catch {

@@ -246,11 +246,16 @@ export function normalizeAllowedTraceHashDifference(payload: unknown): {
 function extractPayloadFromGet(table: string, json: JsonRecord | null): JsonRecord | null {
   const config = supportedRootTables.get(table);
   if (!config || !json || typeof json !== "object") return null;
-  for (const key of config.payloadKeys) {
-    if (isJsonRecord(json[key])) return json[key];
+  const data = isJsonRecord(json.data) ? json.data : null;
+  const candidates = [data && isJsonRecord(data.content) ? data.content : null, data, json];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    for (const key of config.payloadKeys) {
+      if (isJsonRecord(candidate[key])) return candidate[key];
+    }
+    if (table === "flows" && isJsonRecord(candidate.flowDataSet)) return candidate;
+    if (table === "processes" && isJsonRecord(candidate.processDataSet)) return candidate;
   }
-  if (table === "flows" && json.flowDataSet) return json;
-  if (table === "processes" && json.processDataSet) return json;
   return null;
 }
 
@@ -278,7 +283,7 @@ function defaultCliGet({
   const stdoutLog = path.join(outDir, `${table}-${id}-${version}.stdout.log`);
   const stderrLog = path.join(outDir, `${table}-${id}-${version}.stderr.log`);
   const cli = resolveTiangongLcaCliRuntimeCommand();
-  const cliArgs = [config.command, "get", "--id", id, "--version", version, "--json"];
+  const cliArgs = ["dataset", config.command, "get", "--id", id, "--version", version, "--json"];
   const spawnArgs = [...cli.args, ...cliArgs];
   const result = spawnSync(cli.command, spawnArgs, {
     cwd: repoRoot,

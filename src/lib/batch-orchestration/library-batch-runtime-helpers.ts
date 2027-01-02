@@ -11,7 +11,7 @@ import {
 import process from "node:process";
 import type { SchemaPaths } from "../bafu-classification/schema-repair.ts";
 import type { BatchFinalizeStageResult as StageResult } from "../bafu-orchestration/batch-finalize-stage.ts";
-import { resolveInstalledTiangongLcaCliPackage } from "../foundry-runtime-utils.ts";
+import { resolveBundledFoundryTidasSchemaSource } from "../foundry-tidas-source.ts";
 import { resolveFoundryStageSpawnCommand } from "../foundry-stage-invocation.ts";
 import type { JsonRecord } from "./library-batch-profile-strategy.ts";
 import type { UniverseCoverageRuntimeAdapter } from "./universe-coverage.ts";
@@ -463,7 +463,7 @@ export function createLibraryBatchRuntimeHelpers({
 
   function defaultSchemaFiles(options: JsonRecord): SchemaPaths {
     const root = resolveRepoPath(
-      options.tidasSchemaDir || resolveInstalledTiangongLcaCliPackage().schemaDir,
+      options.tidasSchemaDir || resolveBundledFoundryTidasSchemaSource().schemaDir,
     )!;
     const cat = (name: string) => path.join(root, `tidas_${name}_category.json`);
     return {

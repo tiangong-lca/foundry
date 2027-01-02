@@ -15,6 +15,7 @@ import {
   resolveInstalledTiangongLcaCliPackage,
   tiangongLcaCliPackageVersion as EXPECTED_CLI_VERSION,
 } from "./lib/foundry-runtime-utils.ts";
+import { resolveVerifiedStandaloneCliEnv } from "./lib/cli-support/runtime.ts";
 import { readFoundryCliIdentityResult } from "./lib/foundry-runtime-identity.ts";
 import { requirePrivateOAuthSessionFile } from "./lib/oauth-session-reference.ts";
 import { accountModeForVerifiedIdentity } from "./lib/production-case-policy.ts";
@@ -379,18 +380,48 @@ export function runWithLcaAccount(
     profileName: parsed.profile,
     profile,
   });
-  const installedCli = (dependencies.resolveInstalledCli ?? defaultResolveInstalledCli)();
-  if (
-    installedCli.packageName !== EXPECTED_CLI_PACKAGE ||
-    installedCli.packageVersion !== EXPECTED_CLI_VERSION ||
-    !token(installedCli.binPath)
-  ) {
-    throw new AccountWrapperError(
-      `Account identity requires installed ${EXPECTED_CLI_PACKAGE}@${EXPECTED_CLI_VERSION}.`,
-      2,
-    );
-  }
   const spawn = dependencies.spawnSyncImpl ?? defaultSpawnSync;
+  let identityCommand: string;
+  let identityPrefixArgs: string[];
+  let expectedCliPackageName: string;
+  let expectedCliPackageVersion: string;
+  if (!dependencies.resolveInstalledCli && token(processEnv.TIANGONG_LCA_CLI_BIN)) {
+    try {
+      const standalone = resolveVerifiedStandaloneCliEnv(processEnv);
+      if (!standalone.packageVersion) {
+        throw new AccountWrapperError(
+          "Standalone TIANGONG_LCA_CLI_BIN in account wrapper requires TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_FILE and TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_SHA256.",
+          2,
+        );
+      }
+      identityCommand = standalone.command;
+      identityPrefixArgs = [...standalone.args];
+      expectedCliPackageName = EXPECTED_CLI_PACKAGE;
+      expectedCliPackageVersion = standalone.packageVersion;
+    } catch (error) {
+      if (error instanceof AccountWrapperError) throw error;
+      throw new AccountWrapperError(
+        error instanceof Error ? error.message : "Standalone CLI binary verification failed.",
+        2,
+      );
+    }
+  } else {
+    const installedCli = (dependencies.resolveInstalledCli ?? defaultResolveInstalledCli)();
+    if (
+      installedCli.packageName !== EXPECTED_CLI_PACKAGE ||
+      installedCli.packageVersion !== EXPECTED_CLI_VERSION ||
+      !token(installedCli.binPath)
+    ) {
+      throw new AccountWrapperError(
+        `Account identity requires installed ${EXPECTED_CLI_PACKAGE}@${EXPECTED_CLI_VERSION}.`,
+        2,
+      );
+    }
+    identityCommand = process.execPath;
+    identityPrefixArgs = [installedCli.binPath];
+    expectedCliPackageName = installedCli.packageName;
+    expectedCliPackageVersion = installedCli.packageVersion;
+  }
   const identityEnvironment = buildRestrictedEnvironment({
     processEnv,
     profileName: parsed.profile,
@@ -400,9 +431,9 @@ export function runWithLcaAccount(
   let identityResult: SpawnResult;
   try {
     identityResult = spawn(
-      process.execPath,
+      identityCommand,
       [
-        installedCli.binPath,
+        ...identityPrefixArgs,
         "auth",
         "identity-receipt",
         "--expected-project-ref",
@@ -437,7 +468,7 @@ export function runWithLcaAccount(
   let receipt: AuthIdentityReceipt;
   try {
     receipt = parseFreshIntentBoundAuthReceipt(
-      parseSingleReceipt(identityResult.stdout, installedCli.packageVersion),
+      parseSingleReceipt(identityResult.stdout, expectedCliPackageVersion),
       {
         nowMs: (dependencies.nowMs ?? Date.now)(),
         maxAgeMs: RECEIPT_MAX_AGE_MS,
@@ -451,8 +482,8 @@ export function runWithLcaAccount(
     );
   }
   if (
-    receipt.cli.package_name !== installedCli.packageName ||
-    receipt.cli.package_version !== installedCli.packageVersion
+    receipt.cli.package_name !== expectedCliPackageName ||
+    receipt.cli.package_version !== expectedCliPackageVersion
   ) {
     throw new AccountWrapperError("Identity receipt CLI package does not match the installed CLI.");
   }

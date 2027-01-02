@@ -98,6 +98,50 @@ export function assertCliRuntimeMatches(expected: unknown): CliRuntimeDescriptor
   return assertRuntimeObservationMatches(describeCliRuntime(), expected);
 }
 
+function sameFileIdentity(left: fs.BigIntStats, right: fs.BigIntStats): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeNs === right.mtimeNs
+  );
+}
+
+interface PrecheckedStandaloneBinary {
+  readonly realBinary: string;
+  readonly beforeStat: fs.BigIntStats;
+  readonly binaryBytes: Buffer;
+  readonly binarySha: string;
+  readonly contentSha: string;
+  readonly fileFact: RuntimeFileFact;
+}
+
+function observeStandaloneBinaryOnce(binaryPath: string): PrecheckedStandaloneBinary {
+  if (!path.isAbsolute(binaryPath) || !fs.existsSync(binaryPath)) {
+    runtimeError(
+      "RUNTIME_BINARY_MISSING",
+      "Standalone CLI binary path must exist and be absolute.",
+    );
+  }
+  const realBinary = fs.realpathSync(binaryPath);
+  const beforeStat = fs.lstatSync(realBinary, { bigint: true });
+  if (!beforeStat.isFile()) {
+    runtimeError(
+      "RUNTIME_BINARY_INVALID",
+      "Standalone CLI binary path must refer to a regular file.",
+    );
+  }
+  const binaryBytes = fs.readFileSync(realBinary);
+  const binarySha = sha256Hex(binaryBytes);
+  const fileFact: RuntimeFileFact = Object.freeze({
+    path: path.basename(realBinary),
+    bytes: binaryBytes.byteLength,
+    sha256: binarySha,
+  });
+  const contentSha = sha256Hex(JSON.stringify([fileFact]));
+  return { realBinary, beforeStat, binaryBytes, binarySha, contentSha, fileFact };
+}
+
 /** Observe a standalone native Rust tiangong-lca binary and cross-check on-disk bytes before trusting its descriptor. */
 export function describeStandaloneCliRuntime(
   binaryPath: string,
@@ -107,32 +151,14 @@ export function describeStandaloneCliRuntime(
     platform?: string;
     arch?: string;
   },
+  prechecked?: PrecheckedStandaloneBinary,
 ): StandaloneCliRuntimeDescriptor {
-  if (!path.isAbsolute(binaryPath) || !fs.existsSync(binaryPath)) {
-    runtimeError(
-      "RUNTIME_BINARY_MISSING",
-      "Standalone CLI binary path must exist and be absolute.",
-    );
-  }
-  const realBinary = fs.realpathSync(binaryPath);
-  if (!fs.lstatSync(realBinary).isFile()) {
-    runtimeError(
-      "RUNTIME_BINARY_INVALID",
-      "Standalone CLI binary path must refer to a regular file.",
-    );
-  }
+  const observed = prechecked ?? observeStandaloneBinaryOnce(binaryPath);
+  const { realBinary, beforeStat, binaryBytes, binarySha, contentSha, fileFact } = observed;
   const hostPlatform = runtimePlatform(
     options?.platform ?? process.platform,
     options?.arch ?? process.arch,
   );
-  const binaryBytes = fs.readFileSync(realBinary);
-  const binarySha = sha256Hex(binaryBytes);
-  const fileFact: RuntimeFileFact = Object.freeze({
-    path: path.basename(realBinary),
-    bytes: binaryBytes.byteLength,
-    sha256: binarySha,
-  });
-  const contentSha = sha256Hex(JSON.stringify([fileFact]));
   const spawnImpl =
     options?.spawnImpl ??
     ((cmd: string, argv: readonly string[], spawnOpts: SpawnSyncOptionsWithStringEncoding) =>
@@ -150,6 +176,10 @@ export function describeStandaloneCliRuntime(
       "RUNTIME_DESCRIBE_FAILED",
       `Standalone CLI runtime describe failed: ${result.error?.message ?? result.stderr.trim()}`,
     );
+  }
+  const afterStat = fs.lstatSync(realBinary, { bigint: true });
+  if (!afterStat.isFile() || !sameFileIdentity(beforeStat, afterStat)) {
+    runtimeError("RUNTIME_IDENTITY_MISMATCH", "Standalone CLI binary changed during verification.");
   }
   let parsed: unknown;
   try {
@@ -238,6 +268,7 @@ export function assertStandaloneCliRuntimeMatches(
   }
   if (
     exp.schema !== CLI_RUNTIME_EXPECTATION_SCHEMA ||
+    (exp.scope !== undefined && exp.scope !== "cli-binary") ||
     typeof exp.package_version !== "string" ||
     !SEMVER_RE.test(exp.package_version) ||
     typeof exp.content_sha256 !== "string" ||
@@ -251,47 +282,121 @@ export function assertStandaloneCliRuntimeMatches(
       "Select exact standalone runtime facts from a trusted release manifest.",
     );
   }
-  // Pre-check on-disk bytes before executing the binary so tampered files never run.
-  if (!path.isAbsolute(binaryPath) || !fs.existsSync(binaryPath)) {
-    runtimeError(
-      "RUNTIME_BINARY_MISSING",
-      "Standalone CLI binary path must exist and be absolute.",
-    );
-  }
-  const realBinary = fs.realpathSync(binaryPath);
-  if (!fs.lstatSync(realBinary).isFile()) {
-    runtimeError(
-      "RUNTIME_BINARY_INVALID",
-      "Standalone CLI binary path must refer to a regular file.",
-    );
-  }
-  const binaryBytes = fs.readFileSync(realBinary);
-  const binarySha = sha256Hex(binaryBytes);
-  const contentSha = sha256Hex(
-    JSON.stringify([
-      { path: path.basename(realBinary), bytes: binaryBytes.byteLength, sha256: binarySha },
-    ]),
-  );
+  // Observe binary bytes and inode identity once before executing so tampered files never run.
+  const observed = observeStandaloneBinaryOnce(binaryPath);
   if (
-    contentSha !== exp.content_sha256 ||
-    (exp.binary_sha256 !== undefined && binarySha !== exp.binary_sha256)
+    observed.contentSha !== exp.content_sha256 ||
+    (exp.binary_sha256 !== undefined && observed.binarySha !== exp.binary_sha256)
   ) {
     runtimeError(
       "RUNTIME_IDENTITY_MISMATCH",
       "Standalone CLI binary bytes do not match the selected release expectation.",
     );
   }
-  const actual = describeStandaloneCliRuntime(realBinary, options);
+  const actual = describeStandaloneCliRuntime(observed.realBinary, options, observed);
   if (
+    actual.binary.sha256 !== observed.binarySha ||
+    actual.content_sha256 !== exp.content_sha256 ||
+    (exp.binary_sha256 !== undefined && actual.binary.sha256 !== exp.binary_sha256) ||
     actual.package.version !== exp.package_version ||
     (exp.platform !== undefined && actual.platform !== exp.platform)
   ) {
     runtimeError(
       "RUNTIME_IDENTITY_MISMATCH",
-      "Standalone CLI version or platform does not match the selected release expectation.",
+      "Standalone CLI identity does not match the selected release expectation.",
     );
   }
   return actual;
+}
+
+export interface VerifiedStandaloneCliEnvResolution {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly binPath: string;
+  readonly packageSpec: string | null;
+  readonly packageVersion: string | null;
+  readonly descriptor: StandaloneCliRuntimeDescriptor | null;
+}
+
+/** Resolve and validate an explicit TIANGONG_LCA_CLI_BIN override, enforcing trusted expectation verification when configured. */
+export function resolveVerifiedStandaloneCliEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  options?: {
+    spawnImpl?: StandaloneDescribeSpawn;
+    platform?: string;
+    arch?: string;
+  },
+): VerifiedStandaloneCliEnvResolution {
+  const binPath = env.TIANGONG_LCA_CLI_BIN?.trim() ?? "";
+  if (!binPath || !fs.existsSync(binPath)) {
+    runtimeError(
+      "RUNTIME_BINARY_MISSING",
+      `TIANGONG_LCA_CLI_BIN does not point to an existing file: ${binPath || "<empty>"}.`,
+    );
+  }
+  const realBinary = fs.realpathSync(binPath);
+  if (!fs.lstatSync(realBinary).isFile()) {
+    runtimeError(
+      "RUNTIME_BINARY_INVALID",
+      `TIANGONG_LCA_CLI_BIN must refer to a regular file: ${binPath}.`,
+    );
+  }
+  const expFile = env.TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_FILE?.trim();
+  const expSha = env.TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_SHA256?.trim();
+  if (Boolean(expFile) !== Boolean(expSha)) {
+    runtimeError(
+      "RUNTIME_EXPECTATION_INVALID",
+      "TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_FILE and TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_SHA256 must be provided together.",
+    );
+  }
+  if (expFile && expSha) {
+    if (!path.isAbsolute(expFile) || !SHA256_RE.test(expSha) || !fs.existsSync(expFile)) {
+      runtimeError(
+        "RUNTIME_EXPECTATION_INVALID",
+        "Standalone CLI expectation file must be an existing absolute path with a valid 64-hex SHA-256.",
+      );
+    }
+    const expBytes = fs.readFileSync(expFile);
+    if (sha256Hex(expBytes) !== expSha) {
+      runtimeError(
+        "RUNTIME_IDENTITY_MISMATCH",
+        "Standalone CLI runtime expectation file SHA-256 does not match TIANGONG_LCA_CLI_RUNTIME_EXPECTATION_SHA256.",
+      );
+    }
+    let parsedExpectation: unknown;
+    try {
+      parsedExpectation = JSON.parse(expBytes.toString("utf8"));
+    } catch {
+      runtimeError(
+        "RUNTIME_EXPECTATION_INVALID",
+        "Standalone CLI runtime expectation file is not valid JSON.",
+      );
+    }
+    const descriptor = assertStandaloneCliRuntimeMatches(realBinary, parsedExpectation, {
+      ...options,
+      env,
+    });
+    return {
+      command: descriptor.command.executable,
+      args: descriptor.command.argv,
+      binPath: descriptor.binary.executable,
+      packageSpec: `${descriptor.package.name}@${descriptor.package.version}`,
+      packageVersion: descriptor.package.version,
+      descriptor,
+    };
+  }
+
+  const isNodeScript = process.platform === "win32" && /\.(?:cjs|mjs|js)$/iu.test(binPath);
+  const command = isNodeScript ? process.execPath : binPath;
+  const args = isNodeScript ? [binPath] : [];
+  return {
+    command,
+    args,
+    binPath,
+    packageSpec: null,
+    packageVersion: null,
+    descriptor: null,
+  };
 }
 
 export {

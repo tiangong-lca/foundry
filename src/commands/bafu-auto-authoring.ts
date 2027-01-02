@@ -18,7 +18,7 @@ import {
   buildNamePatchOperations,
   type LocationLabelCatalog,
 } from "../lib/bafu-authoring/patch-projection.ts";
-import { resolveInstalledTiangongLcaCliPackage } from "../lib/foundry-runtime-utils.ts";
+import { resolveBundledFoundryTidasSchemaSource } from "../lib/foundry-tidas-source.ts";
 
 interface JsonRecord {
   [key: string]: unknown;
@@ -165,7 +165,7 @@ function loadLocationLabels(): Map<string, string> {
     ["WEU", "Western Europe"],
   ]);
   const schemaPath = path.join(
-    resolveInstalledTiangongLcaCliPackage().schemaDir,
+    resolveBundledFoundryTidasSchemaSource().schemaDir,
     "tidas_locations_category.json",
   );
   try {

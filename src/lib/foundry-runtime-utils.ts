@@ -49,6 +49,7 @@ import {
   runtimeEnvFilePolicyDisabled,
   runtimeEnvFilePolicyKey,
 } from "./foundry-runtime-environment.ts";
+import { resolveVerifiedStandaloneCliEnv } from "./cli-support/runtime.ts";
 import { resolveFoundryRuntimePaths } from "./foundry-runtime-paths.ts";
 import {
   resolveTiangongLcaCliTidasSource,
@@ -213,18 +214,15 @@ export function resolveTiangongLcaCliRuntimeCommand(
   env: NodeJS.ProcessEnv = process.env,
 ): TiangongLcaCliRuntimeCommand {
   if (env.TIANGONG_LCA_CLI_BIN) {
-    const binPath = env.TIANGONG_LCA_CLI_BIN;
-    const isNodeScript = process.platform === "win32" && /\.(?:cjs|mjs|js)$/iu.test(binPath);
-    const command = isNodeScript ? process.execPath : binPath;
-    const args = isNodeScript ? [binPath] : [];
+    const resolved = resolveVerifiedStandaloneCliEnv(env);
     return {
-      command,
-      args,
-      display: [command, ...args].map(shellQuoteCommandToken).join(" "),
+      command: resolved.command,
+      args: [...resolved.args],
+      display: [resolved.command, ...resolved.args].map(shellQuoteCommandToken).join(" "),
       source: "TIANGONG_LCA_CLI_BIN",
-      package: null,
-      package_version: null,
-      bin_path: binPath,
+      package: resolved.packageSpec,
+      package_version: resolved.packageVersion,
+      bin_path: resolved.binPath,
     };
   }
 

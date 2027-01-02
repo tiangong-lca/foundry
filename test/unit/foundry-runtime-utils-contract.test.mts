@@ -79,6 +79,8 @@ test("installed CLI resolution and runtime command precedence stay package-pinne
     assert.equal(defaultCommand.bin_path, installed.binPath);
 
     const overridePath = path.join(root, "CLI folder", "owner-cli.mjs");
+    fs.mkdirSync(path.dirname(overridePath), { recursive: true });
+    fs.writeFileSync(overridePath, "#!/usr/bin/env node\n");
     const override = resolveTiangongLcaCliRuntimeCommand({
       TIANGONG_LCA_CLI_BIN: overridePath,
     });

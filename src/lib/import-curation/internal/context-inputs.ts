@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { resolveInstalledTiangongLcaCliPackage } from "../../foundry-runtime-utils.ts";
+import { resolveBundledFoundryTidasSchemaSource } from "../../foundry-tidas-source.ts";
 import { sha256Text } from "./hash-utils.ts";
 import {
   asText,
@@ -46,10 +46,10 @@ export type FullContextGateItem = {
   instruction: string;
 };
 
-export const tidasSchemaSearchRoots = ["@tiangong-lca/cli@0.4.6/assets/tidas-schemas"];
+export const tidasSchemaSearchRoots = ["specs/tidas-schemas"];
 
 export function tidasSchemaPath(_repoRoot: string, schemaFile: string): string | null {
-  const candidate = path.join(resolveInstalledTiangongLcaCliPackage().schemaDir, schemaFile);
+  const candidate = path.join(resolveBundledFoundryTidasSchemaSource().schemaDir, schemaFile);
   return fileExists(candidate) ? candidate : null;
 }
 
@@ -86,7 +86,7 @@ export function collectContextDirFiles(
 }
 
 export function firstTidasSchemaDir(_repoRoot: string): string | null {
-  const schemaDir = resolveInstalledTiangongLcaCliPackage().schemaDir;
+  const schemaDir = resolveBundledFoundryTidasSchemaSource().schemaDir;
   return directoryExists(schemaDir) ? schemaDir : null;
 }
 

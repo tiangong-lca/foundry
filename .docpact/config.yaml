@@ -67,6 +67,8 @@ ownership:
           - specs/prewrite-content-policy.json
           - specs/module-budgets.json
           - specs/schemas/**
+          - specs/tidas-schemas/**
+          - specs/tidas-spec-source.json
           - test/unit/zero-javascript-ratchet.test.mts
           - specs/workspace-capability-adapters.md
           - tsconfig*.json
@@ -341,6 +343,10 @@ rules:
         kind: prewrite-content-policy
       - path: specs/schemas/**
         kind: artifact-schema-contract
+      - path: specs/tidas-schemas/**
+        kind: bundled-tidas-schema-assets
+      - path: specs/tidas-spec-source.json
+        kind: bundled-tidas-schema-source
       - path: test/unit/zero-javascript-ratchet.test.mts
         kind: zero-javascript-ratchet
       - path: specs/workspace-capability-adapters.md
@@ -473,6 +479,8 @@ rules:
         kind: all-command-runtime-disposition
       - path: src/lib/foundry-runtime-qualification.ts
         kind: component-runtime-qualification
+      - path: src/lib/cli-support/**
+        kind: standalone-cli-support-modules
       - path: src/lib/foundry-execution-admission.ts
         kind: qualified-child-execution
       - path: src/lib/tidas-adapter.ts

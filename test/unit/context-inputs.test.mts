@@ -36,8 +36,8 @@ function write(filePath: string, text: string): void {
   fs.writeFileSync(filePath, text);
 }
 
-test("installed TIDAS schema resolution is exact, pinned, sorted, and missing-safe", () => {
-  assert.deepEqual(tidasSchemaSearchRoots, ["@tiangong-lca/cli@0.4.6/assets/tidas-schemas"]);
+test("bundled TIDAS schema resolution is exact, pinned, sorted, and missing-safe", () => {
+  assert.deepEqual(tidasSchemaSearchRoots, ["specs/tidas-schemas"]);
   const schemaDir = firstTidasSchemaDir("ignored-root");
   assert.ok(schemaDir);
   assert.equal(fs.statSync(schemaDir).isDirectory(), true);

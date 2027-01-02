@@ -13,6 +13,7 @@ import {
   createFoundryRuntimeUtils,
   resolveInstalledTiangongLcaCliPackage,
 } from "../../src/lib/foundry-runtime-utils.ts";
+import { resolveBundledFoundryTidasSchemaSource } from "../../src/lib/foundry-tidas-source.ts";
 import {
   firstTidasSchemaDir,
   tidasSchemaPath,
@@ -903,16 +904,17 @@ test("published CLI resolver binds the installed package bin through Node", () =
   }
 });
 
-test("installed CLI schemas resolve independently of cwd and sibling worktrees", () => {
+test("bundled TIDAS schemas resolve independently of cwd and sibling worktrees", () => {
   const installed = resolveInstalledTiangongLcaCliPackage();
+  const bundled = resolveBundledFoundryTidasSchemaSource();
   const arbitraryWorktree = path.join(fixtureRoot, "arbitrary-worktree-without-siblings");
   fs.rmSync(arbitraryWorktree, { recursive: true, force: true });
   fs.mkdirSync(arbitraryWorktree, { recursive: true });
 
-  assert.equal(firstTidasSchemaDir(arbitraryWorktree), installed.schemaDir);
+  assert.equal(firstTidasSchemaDir(arbitraryWorktree), bundled.schemaDir);
   assert.equal(
     tidasSchemaPath(arbitraryWorktree, "tidas_locations_category.json"),
-    path.join(installed.schemaDir, "tidas_locations_category.json"),
+    path.join(bundled.schemaDir, "tidas_locations_category.json"),
   );
   assert.equal(fs.existsSync(path.join(arbitraryWorktree, "..", "tiangong-lca-cli")), false);
 

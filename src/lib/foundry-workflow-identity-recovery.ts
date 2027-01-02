@@ -1,7 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
-import { assertCliRuntimeMatches } from "@tiangong-lca/cli/runtime";
+import { assertCliRuntimeMatches } from "./cli-support/runtime.ts";
 import { isRetainedIdentityPreflightCliPackageSpec } from "./cli-compatibility-capabilities.ts";
 import { readFoundryTaskRuntimeAdoptionChain } from "./foundry-task-runtime-adoption.ts";
 import {

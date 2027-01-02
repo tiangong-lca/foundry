@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { TrustedRuntimeManifest } from "@tiangong-lca/cli/runtime";
+import type { TrustedRuntimeManifest } from "./cli-support/runtime.ts";
 import { describeFoundryRuntime } from "./foundry-runtime-paths.ts";
 export { FoundryContextError } from "./foundry-runtime-error.ts";
 import {

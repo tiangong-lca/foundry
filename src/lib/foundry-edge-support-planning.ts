@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { parseAuthIdentityReceipt } from "@tiangong-lca/cli/auth-identity-receipt";
+import { parseAuthIdentityReceipt } from "./cli-support/auth-identity-receipt.ts";
 import path from "node:path";
 import { bundleRowTypes, type BundleRowType } from "./bundle-row-types.ts";
 import {

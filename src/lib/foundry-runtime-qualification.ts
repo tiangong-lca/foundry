@@ -1,13 +1,13 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   CLI_RUNTIME_EXPECTATION_SCHEMA,
   assertCliRuntimeMatches,
   type CliRuntimeDescriptor,
   type CliRuntimeExpectation,
-} from "@tiangong-lca/cli/runtime";
+} from "./cli-support/runtime.ts";
 import {
   assertFoundryRuntimeContext,
   captureFoundryInput,
@@ -192,20 +192,19 @@ let resolvedCliPackageRoot: string | null = null;
 function locateInstalledCliPackageRoot(): string | null {
   if (resolvedCliPackageRoot !== null) return resolvedCliPackageRoot;
   try {
-    let current = path.dirname(fileURLToPath(import.meta.resolve("@tiangong-lca/cli/runtime")));
-    while (true) {
-      const candidate = path.join(current, "package.json");
-      if (fs.existsSync(candidate) && fs.lstatSync(candidate).isFile()) {
-        const parsed = JSON.parse(fs.readFileSync(candidate, "utf8")) as { name?: unknown };
-        if (parsed.name === "@tiangong-lca/cli") {
-          resolvedCliPackageRoot = fs.realpathSync(current);
-          return resolvedCliPackageRoot;
-        }
+    const publicBin = createRequire(import.meta.url).resolve(
+      "@tiangong-lca/cli/bin/tiangong-lca.js",
+    );
+    const root = fs.realpathSync(path.resolve(path.dirname(publicBin), ".."));
+    const pkgJson = path.join(root, "package.json");
+    if (fs.existsSync(pkgJson) && fs.lstatSync(pkgJson).isFile()) {
+      const parsed = JSON.parse(fs.readFileSync(pkgJson, "utf8")) as { name?: unknown };
+      if (parsed.name === "@tiangong-lca/cli") {
+        resolvedCliPackageRoot = root;
+        return resolvedCliPackageRoot;
       }
-      const parent = path.dirname(current);
-      if (parent === current) return null;
-      current = parent;
     }
+    return null;
   } catch {
     return null;
   }

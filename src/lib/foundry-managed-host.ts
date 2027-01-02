@@ -8,7 +8,7 @@ import {
   trustRuntimeManifest,
   type RuntimeHostContext,
   type RuntimeLaunch,
-} from "@tiangong-lca/cli/runtime";
+} from "./cli-support/runtime.ts";
 import type { PreparedFoundryRuntimeHost } from "../runtime-entry.ts";
 import { createManagedFoundryActionProjector } from "./foundry-managed-actions.ts";
 import { prepareFoundryManagedAdoption } from "./foundry-managed-adoption.ts";

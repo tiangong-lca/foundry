@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { TrustedRuntimeManifest } from "@tiangong-lca/cli/runtime";
+import type { TrustedRuntimeManifest } from "./lib/cli-support/runtime.ts";
 import { createFoundryRuntime } from "./foundry-runtime.ts";
 import {
   loadFoundryFacadeTaskRecord,

@@ -14,7 +14,7 @@ import {
   type CliRuntimeDescriptor,
   type RuntimeManifest,
   type TrustedRuntimeManifest,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import { verifyManagedProcessPreparation } from "./managed-process-preparation.mts";
 import {
   exitCodeForFoundryOperationResult,
@@ -92,11 +92,7 @@ export async function verifyManagedPackageHost(
     if (process.env[key] !== undefined) environment[key] = process.env[key];
   const inspected = spawnSync(
     process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      'import {describeCliRuntime} from "@tiangong-lca/cli/runtime"; process.stdout.write(JSON.stringify(describeCliRuntime()));',
-    ],
+    [path.join(modules, "@tiangong-lca/cli/bin/tiangong-lca.js"), "runtime", "describe", "--json"],
     {
       cwd: path.dirname(modules),
       env: environment,

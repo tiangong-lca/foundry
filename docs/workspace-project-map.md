@@ -90,7 +90,7 @@ checkPaths:
   - src/lib/import-curation/mutation-manifest.ts
   - test/commands/*.test.mts
 lastReviewedAt: 2027-01-02
-lastReviewedCommit: a8c7e382f0cb5b3f3365995ef83c2c392345dcdc
+lastReviewedCommit: 15ba289cd534ffed746975b90605873ca0ba0f73
 lastReviewedNote: "Reviewed streaming 64 KiB JSONL helpers in foundry-runtime-utils.ts and atomic streaming support-cache autofill in support-cache.ts; control-plane, runtime, and distribution contracts remain unchanged."
 ---
 

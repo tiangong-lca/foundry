@@ -195,15 +195,18 @@ test("handoff runners contain no shell-string parser or shell:true execution pat
   }
 });
 
-test("Foundry CommandSpec facade is the published CLI subpath without a local implementation", async () => {
+test("Foundry CommandSpec facade delegates to the internalized CLI support module without a duplicate implementation", async () => {
   const facadePath = path.resolve("src/lib/foundry-command-spec.ts");
   const source = fs.readFileSync(facadePath, "utf8");
-  assert.match(source, /from\s+["']@tiangong-lca\/cli\/command-spec["']/u);
+  assert.match(source, /from\s+["']\.\/cli-support\/command-spec\.ts["']/u);
   assert.doesNotMatch(source, /node:(?:child_process|crypto|fs)/u);
   assert.ok(source.split(/\r?\n/u).length - 1 <= 5);
 
   const facade = (await import(pathToFileURL(facadePath).href)) as Record<string, unknown>;
-  const published = (await import("@tiangong-lca/cli/command-spec")) as Record<string, unknown>;
+  const published = (await import("../../src/lib/cli-support/command-spec.ts")) as Record<
+    string,
+    unknown
+  >;
   for (const name of [
     "createFoundryCommandSpec",
     "parseFoundryCommandSpec",

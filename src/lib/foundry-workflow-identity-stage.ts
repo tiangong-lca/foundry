@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { withBatchRunLock } from "@tiangong-lca/cli/batch";
-import { assertCliRuntimeMatches } from "@tiangong-lca/cli/runtime";
+import { withBatchRunLock } from "./cli-support/batch.ts";
+import { assertCliRuntimeMatches } from "./cli-support/runtime.ts";
 import {
   captureFoundryInput,
   FoundryContextError,

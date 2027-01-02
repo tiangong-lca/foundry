@@ -3,7 +3,7 @@ import {
   inspectRuntimeComponents,
   type ComponentFile,
   type TrustedRuntimeManifest,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";

@@ -5,7 +5,7 @@ import {
   RUNTIME_PLATFORMS,
   trustRuntimeManifest,
   type RuntimeManifest,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import inputs from "../../specs/release/runtime-inputs.json" with { type: "json" };
 import { verifyFoundryPublicBootstrapReports } from "../../devops/release/foundry-release-public-qualification.ts";
 

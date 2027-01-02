@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { withBatchRunLock } from "@tiangong-lca/cli/batch";
+import { withBatchRunLock } from "./cli-support/batch.ts";
 import {
   assertFoundryWorkspaceWrite,
   resolveFoundryOutput,

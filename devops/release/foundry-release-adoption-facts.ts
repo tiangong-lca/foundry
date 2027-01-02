@@ -6,7 +6,7 @@ import {
   inspectRuntimeComponents,
   trustRuntimeManifest,
   type CliRuntimeDescriptor,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import type { FoundryPackageDescriptor } from "../../src/lib/foundry-package-contract.ts";
 import { sha256Json } from "../../src/lib/identity-preflight-proof.ts";
 import { readFoundryReleaseArtifact } from "./foundry-release-prepared.ts";
@@ -131,9 +131,10 @@ export function inspectFoundryAdoptionRuntime(selection: FoundryAdoptionRuntimeS
   const observed = spawnSync(
     nodePath,
     [
-      "--input-type=module",
-      "-e",
-      'import {describeCliRuntime} from "@tiangong-lca/cli/runtime";process.stdout.write(JSON.stringify(describeCliRuntime()));',
+      path.join(packageRoot, "node_modules/@tiangong-lca/cli/bin/tiangong-lca.js"),
+      "runtime",
+      "describe",
+      "--json",
     ],
     {
       cwd: packageRoot,

@@ -7,7 +7,7 @@ import {
   copyTrustedRuntimeManifestBytes,
   describeCliRuntime,
   type RuntimeHostContext,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import { createManagedFoundryActionProjector } from "../../src/lib/foundry-managed-actions.ts";
 import {
   commandNextActionBindingSha256,

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { ComponentFile, RuntimePlatform } from "@tiangong-lca/cli/runtime";
+import type { ComponentFile, RuntimePlatform } from "../../src/lib/cli-support/runtime.ts";
 import { readFoundryReleaseArtifact } from "./foundry-release-prepared.ts";
 
 const fileLimit = 512 * 1024 * 1024;

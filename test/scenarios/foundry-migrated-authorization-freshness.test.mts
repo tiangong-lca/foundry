@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { batchRunLockPath } from "@tiangong-lca/cli/batch";
+import { batchRunLockPath } from "../../src/lib/cli-support/batch.ts";
 import { createFoundryFacade } from "../../src/public-api.ts";
 import {
   captureFoundryInput,

@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { spawnSync } from "node:child_process";
-import { executeRuntimeLaunch, inspectRuntimeComponents } from "@tiangong-lca/cli/runtime";
+import {
+  executeRuntimeLaunch,
+  inspectRuntimeComponents,
+} from "../../src/lib/cli-support/runtime.ts";
 import { FOUNDRY_BOOTSTRAP_CLI } from "./foundry-release-bootstrap.ts";
 import { assertFoundryOperationResult } from "../../src/lib/foundry-operation-result.ts";
 import {

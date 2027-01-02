@@ -7,7 +7,7 @@ import {
   writeRuntimeComponentArchive,
   type ComponentFile,
   type RuntimePlatform,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import inputs from "../../specs/release/runtime-inputs.json" with { type: "json" };
 import { readFoundryReleaseGit as git } from "./foundry-release-contract.ts";
 import { sameFoundryReleaseDirectory } from "./foundry-release-root.ts";
@@ -228,9 +228,10 @@ export async function prepareFoundryProductionInput(
     const inspected = spawnSync(
       process.execPath,
       [
-        "--input-type=module",
-        "-e",
-        'import {describeCliRuntime} from "@tiangong-lca/cli/runtime"; process.stdout.write(JSON.stringify(describeCliRuntime()));',
+        path.join(tree.root, "node_modules/@tiangong-lca/cli/bin/tiangong-lca.js"),
+        "runtime",
+        "describe",
+        "--json",
       ],
       {
         cwd: tree.root,

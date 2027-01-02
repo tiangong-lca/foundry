@@ -35,8 +35,8 @@ checkPaths:
   - test/scenarios/workspace-migration-planning.test.mts
   - test/unit/foundry-migration-transfer.test.mts
   - test/scenarios/workspace-migration-transfer.test.mts
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 221c53d1c63d4e18b6f78eb66f47f7f422828f9a
+lastReviewedAt: 2027-01-02
+lastReviewedCommit: 15ba289cd534ffed746975b90605873ca0ba0f73
 lastReviewedNote: "Foundry #361: reviewed consolidating path-containment helpers in foundry-migration-plan.ts, foundry-migration-stage.ts, and foundry-migration-transfer.ts onto shared inside(); transfer evidence binding, staging, activation, and rollback boundaries remain unchanged."
 related:
   - docs/public-runtime-contract.md

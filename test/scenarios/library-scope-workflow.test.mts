@@ -5,7 +5,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createFileArtifactFact, createFoundryCommandSpec } from "@tiangong-lca/cli/command-spec";
+import {
+  createFileArtifactFact,
+  createFoundryCommandSpec,
+} from "../../src/lib/cli-support/command-spec.ts";
 import {
   createFoundryRuntimeUtils,
   resolveInstalledTiangongLcaCliPackage,

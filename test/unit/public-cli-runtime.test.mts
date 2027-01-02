@@ -19,7 +19,7 @@ import {
   loadTrustedRuntimeManifest,
   parseRuntimeManifest,
   pruneRuntimeComponents,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import { createFoundryIsolatedChildEnvironment } from "../../src/lib/foundry-runtime-environment.ts";
 import { tiangongLcaCliPackageVersion } from "../../src/lib/foundry-runtime-utils.ts";
 

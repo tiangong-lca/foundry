@@ -9,7 +9,7 @@ import {
   executeFoundryCommandSpec,
   type ExecuteFoundryCommandSpecOptions,
   type FoundryCommandSpec,
-} from "@tiangong-lca/cli/command-spec";
+} from "../../src/lib/cli-support/command-spec.ts";
 
 import { createReadyProcessScopeRunner } from "../../src/lib/library-orchestration/ready-process-scope-runner.ts";
 import type { JsonRecord } from "../../src/lib/library-orchestration/entity-projection.ts";

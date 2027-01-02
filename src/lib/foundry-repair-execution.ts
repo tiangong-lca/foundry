@@ -2,7 +2,7 @@ import type { FoundryRepairExpectation } from "./foundry-repair-preflight.ts";
 import path from "node:path";
 import { isEdgeSupportPlan } from "./foundry-edge-support-plan.ts";
 import { sha256Json } from "./identity-preflight-proof.ts";
-import { commandSpecOptionValue } from "@tiangong-lca/cli/command-spec";
+import { commandSpecOptionValue } from "./cli-support/command-spec.ts";
 import {
   captureFoundryInput,
   FoundryContextError,

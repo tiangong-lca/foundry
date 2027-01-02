@@ -9,7 +9,7 @@ import {
   createBatchItemContract,
   runBoundedBatch,
   type BatchEvent,
-} from "@tiangong-lca/cli/batch";
+} from "../../src/lib/cli-support/batch.ts";
 
 import {
   appendDurableJsonLine,

@@ -1,4 +1,4 @@
-import type { TrustedRuntimeManifest } from "@tiangong-lca/cli/runtime";
+import type { TrustedRuntimeManifest } from "./cli-support/runtime.ts";
 import type { FoundryRuntimeIdentity } from "./foundry-runtime-paths.ts";
 
 export interface FoundryInputFact {

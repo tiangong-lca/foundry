@@ -1,8 +1,8 @@
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import type { TrustedRuntimeManifest } from "@tiangong-lca/cli/runtime";
-import { assertWorkspaceCompatibility } from "@tiangong-lca/cli/runtime";
+import type { TrustedRuntimeManifest } from "./cli-support/runtime.ts";
+import { assertWorkspaceCompatibility } from "./cli-support/runtime.ts";
 import { createFoundryRuntime } from "../foundry-runtime.ts";
 import {
   createFoundryRuntimeContext,

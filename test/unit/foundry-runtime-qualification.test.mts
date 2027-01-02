@@ -4,7 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CLI_RUNTIME_EXPECTATION_SCHEMA, describeCliRuntime } from "@tiangong-lca/cli/runtime";
+import {
+  CLI_RUNTIME_EXPECTATION_SCHEMA,
+  describeCliRuntime,
+} from "../../src/lib/cli-support/runtime.ts";
 import { createFoundryRuntime } from "../../src/foundry-runtime.ts";
 import { createFoundryFacade } from "../../src/foundry-facade.ts";
 import {

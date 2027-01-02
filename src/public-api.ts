@@ -2,7 +2,7 @@ import {
   createFoundryFacade as createInternalFoundryFacade,
   type FoundryFacadeOptions,
 } from "./foundry-facade.ts";
-import { trustRuntimeManifest } from "@tiangong-lca/cli/runtime";
+import { trustRuntimeManifest } from "./lib/cli-support/runtime.ts";
 import { FoundryContextError, type FoundryWorkspaceAccess } from "./lib/foundry-runtime-context.ts";
 
 /** Host-only bridge: verifies the independent anchor using the same CLI instance as this package. */

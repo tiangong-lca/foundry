@@ -19,8 +19,8 @@ checkPaths:
   - specs/ci/**
   - specs/module-budgets.json
   - test/**
-lastReviewedAt: 2026-12-24
-lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
+lastReviewedAt: 2027-01-02
+lastReviewedCommit: 15ba289cd534ffed746975b90605873ca0ba0f73
 lastReviewedNote: "Foundry #408. Added contract coverage for ambiguous quantities, multilingual preservation and independent trace handling."
 ---
 

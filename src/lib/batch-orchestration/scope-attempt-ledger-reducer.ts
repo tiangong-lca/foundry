@@ -3,7 +3,7 @@ import {
   parseBatchItemContract,
   sha256BatchJson,
   type BatchItemContract,
-} from "@tiangong-lca/cli/batch";
+} from "../cli-support/batch.ts";
 import { SCOPE_RESUME_CONTRACT_SCHEMA, type ScopeResumeContract } from "./scope-resume-contract.ts";
 
 export type LedgerJsonRecord = Record<string, unknown>;

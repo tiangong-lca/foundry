@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveFoundryRuntimePaths } from "./foundry-runtime-paths.ts";
 
 const cliPackageName = "@tiangong-lca/cli";
 export const TIANGONG_LCA_CLI_TIDAS_SOURCE_SCHEMA =
@@ -126,4 +127,16 @@ export function resolveTiangongLcaCliTidasSource(
       throw new Error(`Installed ${cliPackageName} TIDAS schema hash mismatch for ${entry.name}.`);
   }
   return source;
+}
+
+export function resolveBundledFoundryTidasSchemaSource(): {
+  schemaDir: string;
+  sourceManifestPath: string;
+  tidasSpecSource: TiangongLcaCliTidasSchemaSource;
+} {
+  const { repoRoot } = resolveFoundryRuntimePaths(import.meta.url);
+  const schemaDir = path.join(repoRoot, "specs", "tidas-schemas");
+  const sourceManifestPath = path.join(repoRoot, "specs", "tidas-spec-source.json");
+  const tidasSpecSource = resolveTiangongLcaCliTidasSource(sourceManifestPath, schemaDir);
+  return { schemaDir, sourceManifestPath, tidasSpecSource };
 }

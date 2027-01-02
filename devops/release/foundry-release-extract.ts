@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { extractSync, listSync } from "tar";
-import type { ComponentFile } from "@tiangong-lca/cli/runtime";
+import type { ComponentFile } from "../../src/lib/cli-support/runtime.ts";
 import { readFoundryReleaseArtifact } from "./foundry-release-prepared.ts";
 
 function packagePath(value: string): string {

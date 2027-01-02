@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { batchRunLockPath } from "@tiangong-lca/cli/batch";
+import { batchRunLockPath } from "../../src/lib/cli-support/batch.ts";
 
 import {
   BatchRunCallbackError,

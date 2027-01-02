@@ -15,7 +15,7 @@ import {
   type ComponentFile,
   type RuntimeManifest,
   type RuntimeComponent,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import {
   assertFoundryOperationResult,
   type FoundryOperationResult,
@@ -459,7 +459,7 @@ globalThis.fetch = async (url, request) => {
   };
   const cliApi = (await import(
     pathToFileURL(path.join(appCli, cliManifest.exports["./runtime"].import)).href
-  )) as typeof import("@tiangong-lca/cli/runtime");
+  )) as typeof import("../../src/lib/cli-support/runtime.ts");
   const cli = cliApi.describeCliRuntime();
   json(path.join(root, "physical-production-inventory.json"), {
     boundary: syntheticTransport

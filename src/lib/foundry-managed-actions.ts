@@ -3,7 +3,7 @@ import {
   copyTrustedRuntimeManifestBytes,
   type CliRuntimeDescriptor,
   type RuntimeHostContext,
-} from "@tiangong-lca/cli/runtime";
+} from "./cli-support/runtime.ts";
 import {
   assertFoundryOperationResult,
   commandNextActionBindingSha256,

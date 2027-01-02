@@ -28,8 +28,8 @@ checkPaths:
   - specs/schemas/execution-context.schema.json
   - specs/import-profiles.json
   - tasks/**
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: a3bbd72cbd23b16b7af25cff583614b836e25bcb
+lastReviewedAt: 2027-01-02
+lastReviewedCommit: 15ba289cd534ffed746975b90605873ca0ba0f73
 related:
   - AGENTS.md
   - WORKFLOW.md

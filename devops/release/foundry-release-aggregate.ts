@@ -3,7 +3,7 @@ import {
   parseRuntimeManifest,
   type RuntimeManifest,
   type RuntimePlatform,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import inputs from "../../specs/release/runtime-inputs.json" with { type: "json" };
 import {
   foundryComponentHash as hash,

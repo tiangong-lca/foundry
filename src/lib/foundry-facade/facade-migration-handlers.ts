@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { TrustedRuntimeManifest } from "@tiangong-lca/cli/runtime";
+import type { TrustedRuntimeManifest } from "../cli-support/runtime.ts";
 import { applyFoundryMigrationAdoption } from "../foundry-migration-adoption.ts";
 import {
   planFoundryMigrationAdoption,

@@ -2,7 +2,7 @@ import type {
   BatchAttemptedResumeItem,
   BatchEvent,
   BatchItemContract,
-} from "@tiangong-lca/cli/batch";
+} from "../cli-support/batch.ts";
 import {
   computeStateIntegrity,
   hashLedgerRows,

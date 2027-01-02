@@ -45,8 +45,8 @@ related:
   - docs/task-authorization-contract.md
   - docs/public-runtime-contract.md
   - docs/package-distribution-contract.md
-lastReviewedAt: 2026-12-24
-lastReviewedCommit: 81a8e7bbc26ad41920c66bc04559b9aa9cc98976
+lastReviewedAt: 2027-01-02
+lastReviewedCommit: 15ba289cd534ffed746975b90605873ca0ba0f73
 lastReviewedNote: "Foundry #392 reviewed scientific repair. Recorded selected-file streaming, native raw output verification and reuse."
 ---
 

@@ -1,1 +1,1 @@
-export * from "@tiangong-lca/cli/command-spec";
+export * from "./cli-support/command-spec.ts";

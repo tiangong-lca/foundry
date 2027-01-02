@@ -22,7 +22,7 @@ import { createIdentityPreflightArtifactUtils } from "../../src/lib/identity-pre
 import { datasetIdentity } from "../../src/lib/import-curation/internal/dataset-payload.ts";
 import { ensureArray } from "../../src/lib/import-curation/internal/runtime-io.ts";
 import { workflowObject } from "../../src/lib/foundry-workflow-state.ts";
-import { parseFoundryCommandSpec } from "@tiangong-lca/cli/command-spec";
+import { parseFoundryCommandSpec } from "../../src/lib/cli-support/command-spec.ts";
 import { testAuthIdentityReceipt } from "../fixtures/auth-identity-receipt.ts";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));

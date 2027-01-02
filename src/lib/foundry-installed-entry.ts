@@ -6,7 +6,7 @@ import {
   inspectRuntimeComponents,
   loadTrustedRuntimeManifest,
   RUNTIME_HOST_CONTEXT_PROTOCOL,
-} from "@tiangong-lca/cli/runtime";
+} from "./cli-support/runtime.ts";
 import { runFoundryPublicCommand } from "../runtime-entry.ts";
 import { receiveFoundryManagedHost } from "./foundry-managed-host.ts";
 import { FoundryContextError } from "./foundry-runtime-error.ts";

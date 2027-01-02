@@ -4,7 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { describeCliRuntime, CLI_RUNTIME_EXPECTATION_SCHEMA } from "@tiangong-lca/cli/runtime";
+import {
+  describeCliRuntime,
+  CLI_RUNTIME_EXPECTATION_SCHEMA,
+} from "../../src/lib/cli-support/runtime.ts";
 import {
   createFoundryRuntimeContext,
   initializeFoundryWorkspace,

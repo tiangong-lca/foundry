@@ -7,7 +7,7 @@ import {
   type ExecuteFoundryCommandSpecOptions,
   type FoundryCommandSpec,
   type FoundryCommandSpecSpawnResult,
-} from "@tiangong-lca/cli/command-spec";
+} from "../cli-support/command-spec.ts";
 
 import type { JsonRecord } from "./entity-projection.ts";
 

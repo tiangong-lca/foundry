@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { describeCliRuntime } from "@tiangong-lca/cli/runtime";
+import { describeCliRuntime } from "../../src/lib/cli-support/runtime.ts";
 import {
   assertFoundryPackage,
   assertFoundryPackageDescriptor,

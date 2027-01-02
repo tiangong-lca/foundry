@@ -6,7 +6,7 @@ import {
   type BatchResumeItem,
   type BatchRunResult,
   type RunBoundedBatchOptions,
-} from "@tiangong-lca/cli/batch";
+} from "../cli-support/batch.ts";
 
 export class BatchRunCallbackError extends Error {
   constructor(message: string, options?: ErrorOptions) {

@@ -1,4 +1,4 @@
-import type { BatchJsonValue } from "@tiangong-lca/cli/batch";
+import type { BatchJsonValue } from "../cli-support/batch.ts";
 
 import {
   createScopeResumeContract,

@@ -10,7 +10,7 @@ import {
   inspectRuntimeComponents,
   executeRuntimeLaunch,
   RUNTIME_HOST_CONTEXT_PROTOCOL,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import { createManagedComponentFixture } from "../helpers/managed-package-cache.mts";
 import { workspaceManifestFixture } from "../helpers/foundry-runtime-manifest.mts";
 
@@ -61,7 +61,7 @@ test(
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-selection-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const cacheDir = path.join(root, "cache");
-    const cliRuntime = import.meta.resolve("@tiangong-lca/cli/runtime");
+    const cliRuntime = new URL("../../src/lib/cli-support/runtime.ts", import.meta.url).href;
     const configurations = [];
     for (const version of ["1.0.0", "1.0.1"]) {
       const source = path.join(root, version);

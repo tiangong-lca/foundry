@@ -3,8 +3,8 @@ import { assertFoundryRepairExecution } from "./foundry-repair-execution.ts";
 import path from "node:path";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { runBoundedBatch, withBatchRunLock, type BatchJsonValue } from "@tiangong-lca/cli/batch";
-import { commandSpecOptionValue } from "@tiangong-lca/cli/command-spec";
+import { runBoundedBatch, withBatchRunLock, type BatchJsonValue } from "./cli-support/batch.ts";
+import { commandSpecOptionValue } from "./cli-support/command-spec.ts";
 import { inside } from "./foundry-runtime-cache.ts";
 import {
   captureFoundryInput,

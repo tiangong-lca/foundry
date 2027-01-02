@@ -36,7 +36,7 @@ import { createFoundryFinalizeOwners } from "./foundry-finalize-owners.ts";
 import { createFoundryExecutionCapsule } from "./foundry-execution-admission.ts";
 import { registerWorkflowStageFiles } from "./foundry-workflow-io.ts";
 import { createFoundryCommandSpec, createFileArtifactFact } from "./foundry-command-spec.ts";
-import { parseFoundryCommandSpec } from "@tiangong-lca/cli/command-spec";
+import { parseFoundryCommandSpec } from "./cli-support/command-spec.ts";
 import { buildEdgeSupportPlan, isFoundryEdgeDraftType } from "./foundry-edge-support-plan.ts";
 import { readRows } from "./import-curation/internal/runtime-io.ts";
 import type { ValidatedTaskAuthorization } from "./task-authorization.ts";

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { trustRuntimeManifest } from "@tiangong-lca/cli/runtime";
+import { trustRuntimeManifest } from "../../src/lib/cli-support/runtime.ts";
 import inputs from "../../specs/release/runtime-inputs.json" with { type: "json" };
 import { loadFoundryReleaseWorkflowContext } from "./foundry-release-workflow.ts";
 import { createGitHubFoundryTagStore, ensureFoundryReleaseTag } from "./foundry-release-tag.ts";

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { sha256BatchJson, type BatchJsonValue } from "@tiangong-lca/cli/batch";
+import { sha256BatchJson, type BatchJsonValue } from "../cli-support/batch.ts";
 
 import type { ScopeControlReceipt } from "./control-receipt-contract.ts";
 

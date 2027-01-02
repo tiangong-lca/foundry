@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import type { RuntimeManifest } from "@tiangong-lca/cli/runtime";
+import type { RuntimeManifest } from "../../src/lib/cli-support/runtime.ts";
 import inputs from "../../specs/release/runtime-inputs.json" with { type: "json" };
 import { aggregateFoundryRuntimeManifests } from "../../devops/release/foundry-release-aggregate.ts";
 import {

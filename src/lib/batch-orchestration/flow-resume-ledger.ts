@@ -1,4 +1,4 @@
-import { sha256BatchJson, type BatchJsonValue } from "@tiangong-lca/cli/batch";
+import { sha256BatchJson, type BatchJsonValue } from "../cli-support/batch.ts";
 
 type JsonRecord = Record<string, unknown>;
 

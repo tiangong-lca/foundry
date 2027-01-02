@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
-import { withBatchRunLock } from "@tiangong-lca/cli/batch";
+import { withBatchRunLock } from "./cli-support/batch.ts";
 import {
   captureFoundryInput,
   resolveFoundryInputPath,

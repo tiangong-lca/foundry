@@ -8,7 +8,7 @@ import {
   type RuntimeComponent,
   type RuntimeHostContext,
   type RuntimeManifest,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import {
   FOUNDRY_MANAGED_ADOPTION_PATH,
   FOUNDRY_MANAGED_ADOPTION_SCHEMA,

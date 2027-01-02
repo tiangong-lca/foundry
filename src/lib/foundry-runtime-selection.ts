@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { withBatchRunLock } from "@tiangong-lca/cli/batch";
+import { withBatchRunLock } from "./cli-support/batch.ts";
 import {
   assertWorkspaceCompatibility,
   ensureRuntimeComponents,
   inspectRuntimeComponents,
   type TrustedRuntimeManifest,
   type RuntimeManagerOptions,
-} from "@tiangong-lca/cli/runtime";
+} from "./cli-support/runtime.ts";
 import {
   assertFoundryRuntimeSelector,
   currentFoundryRuntimeManifest,

@@ -1,4 +1,4 @@
-import type { RuntimeLaunch } from "@tiangong-lca/cli/runtime";
+import type { RuntimeLaunch } from "./cli-support/runtime.ts";
 import type {
   FoundryAuthentication,
   FoundryPublicOAuthConfiguration,

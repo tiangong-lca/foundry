@@ -3,7 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { sha256BatchJson, canonicalBatchJson, type BatchJsonValue } from "@tiangong-lca/cli/batch";
+import {
+  sha256BatchJson,
+  canonicalBatchJson,
+  type BatchJsonValue,
+} from "../../src/lib/cli-support/batch.ts";
 import {
   classifyRepairMetadataDiff,
   assertScientificRepairPaths,

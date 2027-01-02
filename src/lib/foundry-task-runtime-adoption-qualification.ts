@@ -2,7 +2,7 @@ import type { QualifiedFoundryRuntime } from "./foundry-runtime-qualification.ts
 import { migrationCredentialPath } from "./foundry-private-path.ts";
 import fs from "node:fs";
 import path from "node:path";
-import { assertCliRuntimeMatches } from "@tiangong-lca/cli/runtime";
+import { assertCliRuntimeMatches } from "./cli-support/runtime.ts";
 import type { FoundryRuntimeContext, FoundryInputFact } from "./foundry-runtime-context.ts";
 import { digest, exact, fail, facts, object } from "./foundry-task-io.ts";
 import { sha256Json } from "./identity-preflight-proof.ts";

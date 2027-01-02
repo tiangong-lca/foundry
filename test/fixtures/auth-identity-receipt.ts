@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import type {
   AuthIdentityReceipt,
   AuthIdentityReceiptScope,
-} from "@tiangong-lca/cli/auth-identity-receipt";
+} from "../../src/lib/cli-support/auth-identity-receipt.ts";
 
 type JsonRecord = Record<string, unknown>;
 // This fixture also runs from the installed CLI's bin directory in managed tests.

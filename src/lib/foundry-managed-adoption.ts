@@ -5,7 +5,7 @@ import {
   type RuntimeHostContext,
   type RuntimeLaunch,
   type TrustedRuntimeManifest,
-} from "@tiangong-lca/cli/runtime";
+} from "./cli-support/runtime.ts";
 import {
   createFoundryRuntimeAdoptionQualification,
   type TrustedFoundryRuntimeAdoptionQualification,

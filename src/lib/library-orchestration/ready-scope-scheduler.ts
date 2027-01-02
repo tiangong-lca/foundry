@@ -1,4 +1,4 @@
-import type { BatchJsonObject, BatchRunResult } from "@tiangong-lca/cli/batch";
+import type { BatchJsonObject, BatchRunResult } from "../cli-support/batch.ts";
 
 import { runLockedCliBatch } from "../batch-orchestration/cli-bounded-batch-runner.ts";
 

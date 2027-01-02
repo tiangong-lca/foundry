@@ -26,8 +26,8 @@ checkPaths:
   - specs/module-budgets.json
   - specs/import-profiles.json
   - test/README.md
-lastReviewedAt: 2027-01-01
-lastReviewedCommit: a8c7e382f0cb5b3f3365995ef83c2c392345dcdc
+lastReviewedAt: 2027-01-02
+lastReviewedCommit: 15ba289cd534ffed746975b90605873ca0ba0f73
 lastReviewedNote: "Foundry: replace full-file JSONL reads in foundry-runtime-utils.ts and support-cache.ts with 64 KiB streaming line scanning and atomic temp-file writes; existing command routing and contracts are unchanged."
 ---
 

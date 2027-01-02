@@ -13,7 +13,7 @@ import {
   type RuntimeManifest,
   type RuntimeLaunch,
   type TrustedRuntimeManifest,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import { captureImmutableComponentFile } from "../../src/lib/immutable-digest-cache.ts";
 import { workspaceManifestFixture } from "./foundry-runtime-manifest.mts";
 import { writeOrCopyCachedComponentArchive } from "./shared-installed-package-template.mts";

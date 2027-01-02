@@ -6,7 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import type { TestContext } from "node:test";
-import { describeCliRuntime, CLI_RUNTIME_EXPECTATION_SCHEMA } from "@tiangong-lca/cli/runtime";
+import {
+  describeCliRuntime,
+  CLI_RUNTIME_EXPECTATION_SCHEMA,
+} from "../../src/lib/cli-support/runtime.ts";
 import { createFoundryRuntime } from "../../src/foundry-runtime.ts";
 import {
   createFoundryRuntimeContext,

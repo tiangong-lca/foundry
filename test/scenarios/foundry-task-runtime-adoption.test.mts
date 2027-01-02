@@ -5,7 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import test, { before, after, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { copyTrustedRuntimeManifestBytes, describeCliRuntime } from "@tiangong-lca/cli/runtime";
+import {
+  copyTrustedRuntimeManifestBytes,
+  describeCliRuntime,
+} from "../../src/lib/cli-support/runtime.ts";
 import { spawn } from "node:child_process";
 import { createFoundryFacade } from "../../src/foundry-facade.ts";
 import { createFoundryRuntimeAdoptionQualification } from "../../src/public-api.ts";
@@ -989,7 +992,8 @@ test("dependency drift and a live original owner lock reject adoption", async (t
     f.context.stateRoot,
     `owner-locks/${f.invocation.taskId}-${scope}.json`,
   );
-  const code = `import {withBatchRunLock} from "@tiangong-lca/cli/batch"; await withBatchRunLock(${JSON.stringify({ runPath, identity: { task: f.invocation.taskId, scope }, reason: "live original fixture writer" })}, async()=>{process.stdout.write("ready\\n"); await new Promise(resolve=>process.stdin.once("data", resolve));});`;
+  const batchModuleUrl = new URL("../../src/lib/cli-support/batch.ts", import.meta.url).href;
+  const code = `import {withBatchRunLock} from ${JSON.stringify(batchModuleUrl)}; await withBatchRunLock(${JSON.stringify({ runPath, identity: { task: f.invocation.taskId, scope }, reason: "live original fixture writer" })}, async()=>{process.stdout.write("ready\\n"); await new Promise(resolve=>process.stdin.once("data", resolve));});`;
   const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
     cwd: process.cwd(),
     stdio: ["pipe", "pipe", "pipe"],

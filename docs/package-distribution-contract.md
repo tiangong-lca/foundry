@@ -39,8 +39,8 @@ related:
   - docs/runtime-context-contract.md
   - docs/task-authorization-contract.md
   - docs/safety-policy.md
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: a3bbd72cbd23b16b7af25cff583614b836e25bcb
+lastReviewedAt: 2027-01-02
+lastReviewedCommit: 15ba289cd534ffed746975b90605873ca0ba0f73
 lastReviewedNote: "Foundry #392 reviewed scientific repair. The descriptor advertises scientific-repair.v2 alongside v1. Package layout and distribution authority stay unchanged."
 ---
 

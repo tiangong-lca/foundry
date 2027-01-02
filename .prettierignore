@@ -19,5 +19,9 @@ supabase/.temp/
 # Preserve the checksum-bound, unmodified upstream SPDX schema.
 specs/release/spdx-2.3.schema.json
 
+# Preserve checksum-bound, unmodified upstream TIDAS 0.2.3 schemas and manifest.
+specs/tidas-schemas/
+specs/tidas-spec-source.json
+
 # pnpm owns lockfile formatting; ignore it so Dependabot lock updates do not fail Prettier.
 pnpm-lock.yaml

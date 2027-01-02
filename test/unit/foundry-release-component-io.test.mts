@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import type { ComponentFile, RuntimePlatform } from "@tiangong-lca/cli/runtime";
+import type { ComponentFile, RuntimePlatform } from "../../src/lib/cli-support/runtime.ts";
 import {
   assertFoundryComponentFiles,
   copyFoundryComponentPayload,

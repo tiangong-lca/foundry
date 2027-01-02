@@ -4,7 +4,7 @@ import {
   trustRuntimeManifest,
   type RuntimeManifest,
   type RuntimePlatform,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 
 /** Synthetic independent host policy; no fixture component is downloaded or executed. */
 export function workspaceManifestFixture(

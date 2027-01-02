@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { assertWorkspaceCompatibility } from "@tiangong-lca/cli/runtime";
+import { assertWorkspaceCompatibility } from "./cli-support/runtime.ts";
 import { FoundryContextError } from "./foundry-runtime-error.ts";
 import {
   FOUNDRY_MIGRATED_WORKSPACE_SCHEMA,

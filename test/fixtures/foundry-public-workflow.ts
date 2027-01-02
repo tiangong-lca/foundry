@@ -4,7 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { TestContext } from "node:test";
-import { CLI_RUNTIME_EXPECTATION_SCHEMA, describeCliRuntime } from "@tiangong-lca/cli/runtime";
+import {
+  CLI_RUNTIME_EXPECTATION_SCHEMA,
+  describeCliRuntime,
+} from "../../src/lib/cli-support/runtime.ts";
 import { createFoundryFacade, runFoundryPublicCommand } from "../../src/public-api.ts";
 import { FOUNDRY_TIDAS_EXPECTATION_SCHEMA } from "../../src/lib/foundry-runtime-qualification.ts";
 import { flowRow, sourceRow } from "./row-builders.ts";

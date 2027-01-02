@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import type { TrustedFoundryRuntimeAdoptionQualification } from "./lib/foundry-task-runtime-adoption.ts";
 import path from "node:path";
-import type { TrustedRuntimeManifest } from "@tiangong-lca/cli/runtime";
+import type { TrustedRuntimeManifest } from "./lib/cli-support/runtime.ts";
 import type { FoundryRuntimeManagerOptions } from "./lib/foundry-runtime-selection.ts";
 import type { FoundryAuthentication } from "./lib/foundry-runtime-identity.ts";
 import { transferRead } from "./lib/foundry-migration-transfer-io.ts";

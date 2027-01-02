@@ -12,7 +12,7 @@ import {
   inspectRuntimeComponents,
   pruneRuntimeComponents,
   type RuntimeManifest,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import {
   createFoundryRuntimeContext,
   initializeFoundryWorkspace,

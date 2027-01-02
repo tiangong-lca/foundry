@@ -44,8 +44,8 @@ checkPaths:
   - test/commands/bafu-*.test.mts
   - package.json
   - pnpm-lock.yaml
-lastReviewedAt: 2026-12-26
-lastReviewedCommit: 262716a2371f0b83186f2dc4c3412f29f1be6f74
+lastReviewedAt: 2027-01-02
+lastReviewedCommit: 15ba289cd534ffed746975b90605873ca0ba0f73
 lastReviewedNote: "Foundry: restore Windows O_APPEND rollback in attempt-ledger-io.ts by reopening without O_APPEND and verifying file identity before ftruncateSync; existing orchestration boundaries and contracts are unchanged."
 related:
   - https://github.com/tiangong-lca/data-foundry/issues/70

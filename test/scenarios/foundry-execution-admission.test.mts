@@ -5,8 +5,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CLI_RUNTIME_EXPECTATION_SCHEMA, describeCliRuntime } from "@tiangong-lca/cli/runtime";
-import { createFileArtifactFact, createFoundryCommandSpec } from "@tiangong-lca/cli/command-spec";
+import {
+  CLI_RUNTIME_EXPECTATION_SCHEMA,
+  describeCliRuntime,
+} from "../../src/lib/cli-support/runtime.ts";
+import {
+  createFileArtifactFact,
+  createFoundryCommandSpec,
+} from "../../src/lib/cli-support/command-spec.ts";
 import { runFoundryTaskOperation } from "../../src/lib/foundry-task-store.ts";
 import { sha256Json } from "../../src/lib/identity-preflight-proof.ts";
 import { createFoundryRuntime } from "../../src/foundry-runtime.ts";

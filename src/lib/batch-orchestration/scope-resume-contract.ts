@@ -2,7 +2,7 @@ import {
   sha256BatchJson,
   type BatchJsonObject,
   type BatchJsonValue,
-} from "@tiangong-lca/cli/batch";
+} from "../cli-support/batch.ts";
 
 export const SCOPE_RESUME_CONTRACT_SCHEMA = "tiangong-foundry.scope-resume-contract.v1" as const;
 export const BAFU_SCOPE_STAGE_POLICY = "tiangong-foundry.bafu-scope-stage-policy.v1" as const;

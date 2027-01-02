@@ -3,7 +3,7 @@ import {
   type BatchAttemptedResumeItem,
   type BatchEvent,
   type BatchItemContract,
-} from "@tiangong-lca/cli/batch";
+} from "../cli-support/batch.ts";
 
 import { runLockedCliBatch } from "./cli-bounded-batch-runner.ts";
 import type { ScopeResumeContract } from "./scope-resume-contract.ts";

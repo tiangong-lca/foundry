@@ -12,7 +12,7 @@ import {
   type RuntimeManifest,
   type RuntimePlatform,
   type TrustedRuntimeManifest,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import inputs from "../../specs/release/runtime-inputs.json" with { type: "json" };
 import { foundryPackageRepoRoot } from "../build/build-foundry-package.ts";
 import { packFoundryPackage } from "../build/pack-foundry-package.ts";

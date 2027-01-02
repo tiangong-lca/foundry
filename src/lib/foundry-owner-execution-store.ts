@@ -7,8 +7,8 @@ import {
   parseBatchItemContract,
   type BatchEvent,
   type BatchJsonValue,
-} from "@tiangong-lca/cli/batch";
-import { parseFoundryCommandSpec, commandSpecOptionValue } from "@tiangong-lca/cli/command-spec";
+} from "./cli-support/batch.ts";
+import { parseFoundryCommandSpec, commandSpecOptionValue } from "./cli-support/command-spec.ts";
 import { createScopeAttemptLedgerService } from "./batch-orchestration/scope-attempt-ledger.ts";
 import {
   captureFoundryInput,

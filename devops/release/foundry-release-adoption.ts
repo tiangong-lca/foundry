@@ -8,7 +8,7 @@ import {
   trustRuntimeManifest,
   writeRuntimeComponentArchive,
   type RuntimeComponent,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import {
   FOUNDRY_MANAGED_ADOPTION_SCHEMA,
   FOUNDRY_MANAGED_ADOPTION_PATH,

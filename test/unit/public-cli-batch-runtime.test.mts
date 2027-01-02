@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { parseAuthIdentityReceipt } from "@tiangong-lca/cli/auth-identity-receipt";
+import { parseAuthIdentityReceipt } from "../../src/lib/cli-support/auth-identity-receipt.ts";
 
 import { resolveInstalledTiangongLcaCliPackage } from "../../src/lib/foundry-runtime-utils.ts";
 import { testAuthIdentityReceipt } from "../fixtures/auth-identity-receipt.ts";
@@ -14,7 +14,7 @@ test("Foundry consumes the published CLI 0.4.6 batch, run-lock, and auth parser 
   assert.equal(installed.packageVersion, "0.4.6");
   assert.equal(installed.packageSpec, "@tiangong-lca/cli@0.4.6");
 
-  const batch = await import("@tiangong-lca/cli/batch");
+  const batch = await import("../../src/lib/cli-support/batch.ts");
   assert.equal(typeof batch.createBatchContract, "function");
   assert.equal(typeof batch.runBoundedBatch, "function");
   assert.equal(typeof batch.withBatchRunLock, "function");

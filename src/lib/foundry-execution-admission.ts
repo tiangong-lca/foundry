@@ -17,7 +17,7 @@ import {
   commandSpecOptionValue,
   parseFoundryCommandSpec,
   type FoundryCommandSpec,
-} from "@tiangong-lca/cli/command-spec";
+} from "./cli-support/command-spec.ts";
 import {
   assertFoundryRuntimeContext,
   assertFoundryWorkspaceActive,

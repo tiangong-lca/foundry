@@ -4,7 +4,7 @@ import path from "node:path";
 import {
   parseAuthIdentityReceipt,
   type AuthIdentityReceipt as CliAuthIdentityReceipt,
-} from "@tiangong-lca/cli/auth-identity-receipt";
+} from "./cli-support/auth-identity-receipt.ts";
 import {
   isRetainedIdentityPreflightCliVersion,
   RETAINED_IDENTITY_PREFLIGHT_CLI_PACKAGE_NAME,

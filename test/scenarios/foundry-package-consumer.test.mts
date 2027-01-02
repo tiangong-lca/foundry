@@ -296,7 +296,7 @@ test("packed Foundry installs twice and runs only the public facade from a read-
   const apiWorkspace = path.join(root, "api workspace");
   fs.writeFileSync(
     consumerModule,
-    `import * as foundry from '@tiangong-lca/foundry';\nimport { describeCliRuntime } from '@tiangong-lca/cli/runtime';\nconst cli = describeCliRuntime();\nconst doctor = foundry.createFoundryFacade({workspace:${JSON.stringify(apiWorkspace)}}).doctor();\nprocess.stdout.write(JSON.stringify({exports:Object.keys(foundry).sort(),cli:{name:cli.package.name,version:cli.package.version},doctor:doctor.status}));\n`,
+    `import { execFileSync } from 'node:child_process';\nimport * as foundry from '@tiangong-lca/foundry';\nconst cli = JSON.parse(execFileSync(process.execPath, [${JSON.stringify(installedCli.binPath)}, 'runtime', 'describe', '--json'], { encoding: 'utf8' }));\nconst doctor = foundry.createFoundryFacade({workspace:${JSON.stringify(apiWorkspace)}}).doctor();\nprocess.stdout.write(JSON.stringify({exports:Object.keys(foundry).sort(),cli:{name:cli.package.name,version:cli.package.version},doctor:doctor.status}));\n`,
   );
   const imported = command(
     process.execPath,
@@ -711,13 +711,28 @@ test("packed Foundry installs twice and runs only the public facade from a read-
   const orphan = path.join(root, "orphan-foundry");
   fs.cpSync(firstPackage, orphan, { recursive: true });
   restoreWritable(orphan);
-  const forbiddenWorkspace = path.join(root, "must-not-exist");
-  const absentCli = command(
+  const orphanWorkspace = path.join(root, "orphan-workspace");
+  const orphanInit = command(
     process.execPath,
     [
       path.join(orphan, "package-dist/src/package-entry.js"),
       "workspace",
       "init",
+      "--workspace",
+      orphanWorkspace,
+      "--json",
+    ],
+    root,
+    isolatedEnvironment(path.join(root, "orphan-home")),
+  );
+  assert.equal(orphanInit.status, 0, orphanInit.stderr);
+  assert.equal(fs.existsSync(orphanWorkspace), true);
+  const forbiddenWorkspace = path.join(root, "must-not-exist");
+  const absentCli = command(
+    process.execPath,
+    [
+      path.join(orphan, "package-dist/src/package-entry.js"),
+      "doctor",
       "--workspace",
       forbiddenWorkspace,
       "--json",
@@ -725,8 +740,16 @@ test("packed Foundry installs twice and runs only the public facade from a read-
     root,
     isolatedEnvironment(path.join(root, "orphan-home")),
   );
-  assert.notEqual(absentCli.status, 0);
+  assert.equal(absentCli.status, 0, absentCli.stderr);
   assert.equal(fs.existsSync(forbiddenWorkspace), false);
+  const absentDoctor = JSON.parse(absentCli.stdout) as {
+    runtime_identity?: { qualification?: { status?: string } };
+    next_actions?: Array<{ code?: string }>;
+  };
+  assert.equal(absentDoctor.runtime_identity?.qualification?.status, "required");
+  assert.ok(
+    absentDoctor.next_actions?.some((action) => action.code === "provide_qualified_runtime"),
+  );
   const tarballSha256 = createHash("sha256")
     .update(fs.readFileSync(publishedTarball))
     .digest("hex");

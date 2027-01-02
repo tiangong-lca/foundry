@@ -8,7 +8,7 @@ import {
   inspectRuntimeComponents,
   type TrustedRuntimeManifest,
   type RuntimePlatform,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import inputs from "../../specs/release/runtime-inputs.json" with { type: "json" };
 import {
   createFoundryBootstrapLock,

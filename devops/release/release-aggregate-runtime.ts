@@ -5,7 +5,7 @@ import {
   ensureRuntimeComponents,
   inspectRuntimeComponents,
   trustRuntimeManifest,
-} from "@tiangong-lca/cli/runtime";
+} from "../../src/lib/cli-support/runtime.ts";
 import inputs from "../../specs/release/runtime-inputs.json" with { type: "json" };
 import { aggregateFoundryRuntimeManifests } from "./foundry-release-aggregate.ts";
 import { readFoundryReleaseArtifact } from "./foundry-release-prepared.ts";

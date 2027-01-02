@@ -1,5 +1,5 @@
 import path from "node:path";
-import { createFileArtifactFact, createFoundryCommandSpec } from "@tiangong-lca/cli/command-spec";
+import { createFileArtifactFact, createFoundryCommandSpec } from "./cli-support/command-spec.ts";
 import {
   nativeDraftCommitArguments,
   readNativeDraftHandoff,

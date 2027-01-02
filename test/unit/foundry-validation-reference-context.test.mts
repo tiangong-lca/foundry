@@ -133,7 +133,7 @@ test("the selected CLI keeps real SDK allocation outcomes for projected exact ev
   const os = await import("node:os");
   const path = await import("node:path");
   const { spawnSync } = await import("node:child_process");
-  const { describeCliRuntime } = await import("@tiangong-lca/cli/runtime");
+  const { describeCliRuntime } = await import("../../src/lib/cli-support/runtime.ts");
   const { captureFoundryInput } = await import("../../src/lib/foundry-runtime-context.ts");
   const { readPreparationCliEvidence } =
     await import("../../src/lib/foundry-preparation-cli-validation.ts");

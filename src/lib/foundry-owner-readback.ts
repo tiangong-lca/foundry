@@ -6,7 +6,7 @@ import { validateNativeDraftCloseout } from "./finalize-owners/native-draft-clos
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { parseFoundryCommandSpec, commandSpecOptionValue } from "@tiangong-lca/cli/command-spec";
+import { parseFoundryCommandSpec, commandSpecOptionValue } from "./cli-support/command-spec.ts";
 import { createFoundryCommandSpec } from "./foundry-command-spec.ts";
 import { inside } from "./foundry-runtime-cache.ts";
 import {

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { trustRuntimeManifest } from "@tiangong-lca/cli/runtime";
+import { trustRuntimeManifest } from "../../src/lib/cli-support/runtime.ts";
 import { readFoundryReleaseArtifact } from "./foundry-release-prepared.ts";
 import { readFoundryReleaseGit as git } from "./foundry-release-contract.ts";
 import { sameFoundryReleaseDirectory } from "./foundry-release-root.ts";

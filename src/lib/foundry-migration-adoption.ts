@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { TrustedRuntimeManifest } from "@tiangong-lca/cli/runtime";
+import type { TrustedRuntimeManifest } from "./cli-support/runtime.ts";
 import type { FoundryOperationResult } from "./foundry-operation-result.ts";
 import type { FoundryRuntimeManagerOptions } from "./foundry-runtime-selection.ts";
 import {

@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { sha256BatchBytes } from "@tiangong-lca/cli/batch";
+import { sha256BatchBytes } from "../cli-support/batch.ts";
 import type {
   ExecuteFoundryCommandSpecOptions,
   FoundryCommandSpec,
   FoundryCommandSpecSpawnResult,
-} from "@tiangong-lca/cli/command-spec";
+} from "../cli-support/command-spec.ts";
 
 import type { BlockedScopeReportInput, LibraryDecisionApply } from "./decision-apply.ts";
 import type { JsonRecord } from "./entity-projection.ts";

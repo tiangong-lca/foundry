@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { RuntimePlatform, ComponentFile } from "@tiangong-lca/cli/runtime";
+import type { RuntimePlatform, ComponentFile } from "../../src/lib/cli-support/runtime.ts";
 import inputs from "../../specs/release/runtime-inputs.json" with { type: "json" };
 import { readFoundryReleaseGit as git } from "./foundry-release-contract.ts";
 import { sameFoundryReleaseDirectory } from "./foundry-release-root.ts";
